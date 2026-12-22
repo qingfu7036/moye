@@ -1,7 +1,5 @@
 import 'dart:async';
 
-import 'package:collection/collection.dart';
-
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,7 +8,7 @@ import '../../../app/providers.dart';
 import '../../../app/theme.dart';
 import '../../../core/models/book.dart';
 import '../data/book_picker.dart';
-import '../data/library_repository.dart';
+import 'book_imports.dart';
 import 'widgets/book_details_panel.dart';
 import 'widgets/library_results.dart';
 import 'widgets/library_toolbar.dart';
@@ -29,9 +27,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   Timer? _searchDebounce;
   String? _selectedBookId;
   bool _gridMode = true;
-  bool _importing = false;
+  bool _picking = false;
   final ValueNotifier<bool> _deleting = ValueNotifier<bool>(false);
-  String? _importProgress;
 
   @override
   void dispose() {
@@ -50,94 +47,17 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   Future<void> _importBooks() async {
-    if (_importing) return;
-    setState(() {
-      _importing = true;
-      _importProgress = '选择文件…';
-    });
-    final outcomes = <ImportOutcome>[];
+    if (_picking || ref.read(bookImportsProvider).progress != null) return;
+    setState(() => _picking = true);
+    final imports = ref.read(bookImportsProvider.notifier);
     try {
       final files = await ref.read(bookPickerProvider).pickBooks();
-      if (!mounted || files.isEmpty) return;
-      for (var i = 0; i < files.length; i++) {
-        if (!mounted) break;
-        setState(() => _importProgress = '${i + 1} / ${files.length}');
-        final picked = files[i];
-        try {
-          outcomes.add(
-            await ref
-                .read(libraryRepositoryProvider)
-                .importStream(
-                  sourceName: picked.name,
-                  source: picked.openStream(),
-                ),
-          );
-        } catch (error) {
-          outcomes.add(
-            ImportOutcome(
-              kind: ImportOutcomeKind.failed,
-              sourceName: picked.name,
-              message: '导入失败：$error',
-            ),
-          );
-        }
-      }
-      if (!mounted) return;
-      ref.invalidate(libraryBooksProvider);
-      ref.invalidate(storageStatsProvider);
-      final imported = outcomes
-          .where((outcome) => outcome.kind == ImportOutcomeKind.imported)
-          .toList();
-      if (imported.length == 1) {
-        _selectedBookId = imported.single.book?.id;
-      }
-      _showImportSummary(outcomes);
+      if (files.isNotEmpty) await imports.addPicked(files);
     } catch (error) {
-      if (mounted) _message('无法选择文件：$error');
+      if (mounted) _message('无法导入文件：$error');
     } finally {
-      if (mounted) {
-        setState(() {
-          _importing = false;
-          _importProgress = null;
-        });
-      }
+      if (mounted) setState(() => _picking = false);
     }
-  }
-
-  void _showImportSummary(List<ImportOutcome> outcomes) {
-    final imported = outcomes
-        .where((outcome) => outcome.kind == ImportOutcomeKind.imported)
-        .length;
-    final duplicates = outcomes
-        .where((outcome) => outcome.kind == ImportOutcomeKind.duplicate)
-        .length;
-    final unsupported = outcomes
-        .where((outcome) => outcome.kind == ImportOutcomeKind.unsupported)
-        .length;
-    final failed = outcomes
-        .where((outcome) => outcome.kind == ImportOutcomeKind.failed)
-        .length;
-    final parts = <String>[
-      if (imported > 0) '已导入 $imported 本',
-      if (duplicates > 0) '$duplicates 本重复',
-      if (unsupported > 0) '$unsupported 个格式不支持',
-      if (failed > 0) '$failed 个失败',
-    ];
-    if (parts.isEmpty) parts.add('没有导入任何书籍');
-    final firstError = outcomes
-        .where((outcome) => outcome.kind == ImportOutcomeKind.failed)
-        .map((outcome) => outcome.message)
-        .firstOrNull;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          '${parts.join(' · ')}${firstError == null ? '' : '\n$firstError'}',
-          key: const Key('library-import-summary'),
-        ),
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(seconds: 5),
-      ),
-    );
   }
 
   Future<void> _updateStatus(Book book, BookStatus status) async {
@@ -226,6 +146,12 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   @override
   Widget build(BuildContext context) {
     ref.watch(coverBackfillProvider);
+    final progress = ref.watch(bookImportsProvider.select((s) => s.progress));
+    ref.listen(bookImportsProvider, (_, next) {
+      if (next.selectedId != null) {
+        setState(() => _selectedBookId = next.selectedId);
+      }
+    });
     final booksAsync = ref.watch(libraryBooksProvider);
     final filter = ref.watch(libraryFilterProvider);
     final books = booksAsync.asData?.value ?? const <Book>[];
@@ -243,8 +169,8 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
             bookCount: books.length,
             filter: filter,
             searchController: _searchController,
-            importing: _importing,
-            importProgress: _importProgress,
+            importing: _picking || progress != null,
+            importProgress: progress ?? (_picking ? '选择文件…' : null),
             gridMode: _gridMode,
             onImport: _importBooks,
             onQueryChanged: _onQueryChanged,

@@ -65,6 +65,7 @@ class EpubBlock {
     required this.text,
     required this.cfiPath,
     this.imageBytes,
+    this.imageEntry,
     this.imageAlt = '',
     this.links = const [],
     this.rubies = const [],
@@ -76,6 +77,8 @@ class EpubBlock {
   final String text;
   final String cfiPath;
   final Uint8List? imageBytes;
+  // Original ZIP name. File-backed readers request it only for a mounted image.
+  final String? imageEntry;
   final String imageAlt;
   final List<EpubLink> links;
   final List<EpubRuby> rubies;
@@ -92,11 +95,7 @@ class EpubChapter {
     required this.blocks,
     required this.cfiBase,
     this.anchors = const {},
-  }) : blockStarts = _computeStarts(blocks),
-       plainText = blocks
-           .where((block) => block.kind != EpubBlockKind.image)
-           .map((block) => block.text)
-           .join('\n');
+  });
 
   static List<int> _computeStarts(List<EpubBlock> blocks) {
     final starts = <int>[];
@@ -116,8 +115,11 @@ class EpubChapter {
   final List<EpubBlock> blocks;
   final String cfiBase;
   final Map<String, int> anchors;
-  final String plainText;
-  final List<int> blockStarts;
+  late final String plainText = blocks
+      .where((block) => block.kind != EpubBlockKind.image)
+      .map((block) => block.text)
+      .join('\n');
+  late final List<int> blockStarts = _computeStarts(blocks);
 
   int startForBlock(int index) =>
       index >= 0 && index < blockStarts.length ? blockStarts[index] : 0;
@@ -180,10 +182,22 @@ class EpubParseException implements Exception {
 class EpubParser {
   const EpubParser();
 
-  EpubDocument parse(Uint8List bytes) {
+  EpubDocument parse(Uint8List bytes) =>
+      _parse(InputMemoryStream(bytes), deferImages: false);
+
+  EpubDocument parseFile(String path) {
+    final input = InputFileStream(path);
+    try {
+      return _parse(input, deferImages: true);
+    } finally {
+      input.closeSync();
+    }
+  }
+
+  EpubDocument _parse(InputStream input, {required bool deferImages}) {
     final Archive archive;
     try {
-      archive = ZipDecoder().decodeBytes(bytes, verify: true);
+      archive = ZipDecoder().decodeStream(input, verify: true);
     } catch (error) {
       throw EpubParseException('不是有效的 EPUB/ZIP 文件：$error');
     }
@@ -256,7 +270,7 @@ class EpubParser {
         throw EpubParseException('spine 引用的文件不存在：${item.href}');
       }
       final content = _parseHtml(file);
-      final extracted = _extractBlocks(content, item.href, files);
+      final extracted = _extractBlocks(content, item.href, files, deferImages);
       final blocks = extracted.blocks;
       final chapter = EpubChapter(
         index: chapters.length,
@@ -270,6 +284,9 @@ class EpubParser {
       chapters.add(chapter);
     }
 
+    if (chapters.isEmpty) {
+      throw const EpubParseException('这本书没有可打开的章节');
+    }
     final navItem = manifest.values
         .where((item) => item.properties.split(RegExp(r'\s+')).contains('nav'))
         .firstOrNull;
@@ -313,7 +330,7 @@ class EpubParser {
               item.properties.split(RegExp(r'\s+')).contains('cover-image'),
         )
         .firstOrNull;
-    if (coverItem != null) {
+    if (!deferImages && coverItem != null) {
       coverBytes = files[_normalise(coverItem.href)]?.readBytes();
     }
 
@@ -364,6 +381,7 @@ class EpubParser {
     dom.Document document,
     String chapterHref,
     Map<String, ArchiveFile> files,
+    bool deferImages,
   ) {
     final blocks = <EpubBlock>[];
     final anchors = <String, int>{};
@@ -407,14 +425,15 @@ class EpubParser {
         final src = image.attributes['src'];
         if (src == null || src.isEmpty) continue;
         final resolved = _resolve(chapterDir, src);
-        final bytes = files[_normalise(resolved)]?.readBytes();
-        if (bytes == null) continue;
+        final entry = files[_normalise(resolved)];
+        if (entry == null) continue;
         blocks.add(
           EpubBlock(
             kind: EpubBlockKind.image,
             text: '',
             cfiPath: cfiPath,
-            imageBytes: bytes,
+            imageBytes: deferImages ? null : entry.readBytes(),
+            imageEntry: entry.name,
             imageAlt: image.attributes['alt'] ?? '',
           ),
         );
@@ -522,16 +541,16 @@ class EpubParser {
         } else if (tag == 'img') {
           final src = child.attributes['src'];
           if (src == null) continue;
-          final bytes = files[_normalise(_resolve(chapterDir, src))]
-              ?.readBytes();
-          if (bytes == null) continue;
+          final entry = files[_normalise(_resolve(chapterDir, src))];
+          if (entry == null) continue;
           blocks.add(
             EpubBlock(
               kind: EpubBlockKind.image,
               text: '',
               cfiPath:
                   '/${childPath.map((step) => (step * 2).toString()).join('/')}',
-              imageBytes: bytes,
+              imageBytes: deferImages ? null : entry.readBytes(),
+              imageEntry: entry.name,
               imageAlt: child.attributes['alt'] ?? '',
             ),
           );

@@ -92,10 +92,25 @@ void main() {
     await tester.tap(find.byKey(const Key('open-reader-button')));
     await _pumpUntil(tester, find.byKey(const Key('epub-chapter-indicator')));
 
+    // Anchor to two real paragraphs. The middle of a tall viewport may be
+    // entirely blank in this short fixture.
+    final firstParagraph = find.byWidgetPredicate(
+      (widget) =>
+          widget is SelectableText &&
+          (widget.data ?? '').contains('这是 EPUB3 验证样本的第一段'),
+    );
+    final secondParagraph = find.byWidgetPredicate(
+      (widget) =>
+          widget is SelectableText &&
+          (widget.data ?? '').contains('MOYE-EPUB-CFI-ANCHOR'),
+    );
+    final start = tester.getTopLeft(firstParagraph) - const Offset(15, 2);
+    final end = tester.getBottomLeft(secondParagraph) + const Offset(320, 2);
     await tester.tap(find.byTooltip('标记区域'));
     await tester.pumpAndSettle();
-    await tester.drag(find.byType(RegionMarkLayer), const Offset(160, 110));
+    await tester.dragFrom(start, end - start);
     await _pumpUntil(tester, find.text('给这个标记写备注'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, '这段需要以后回看');
     await tester.tap(find.text('保存标记'));
     await tester.pumpAndSettle();
@@ -105,9 +120,21 @@ void main() {
     expect(saved, hasLength(1));
     // EPUB is a Flutter surface, so the rectangular crop must be captured.
     expect(saved!.single.imagePath, isNotNull);
+    expect(saved.single.blockIndex, 1);
+    expect(saved.single.anchor?['type'], 'epub');
+    expect(saved.single.anchor?['parts'], hasLength(2));
+    expect(saved.single.quote, contains('EPUB3'));
+    expect(saved.single.quote, contains('CFI'));
     expect(
       find.byKey(Key('annotation-marker-${saved.single.id}')),
       findsOneWidget,
+    );
+    await tester.tap(find.byTooltip('整体放大（Ctrl+滚轮）'));
+    await tester.pumpAndSettle();
+    final marker = find.byKey(Key('annotation-marker-${saved.single.id}'));
+    expect(
+      tester.getRect(firstParagraph).contains(tester.getCenter(marker)),
+      isTrue,
     );
 
     await tester.tap(find.byTooltip('返回书库'));
@@ -126,6 +153,40 @@ void main() {
     await tester.enterText(find.byKey(const Key('annotation-search')), '回看');
     await tester.pumpAndSettle(const Duration(milliseconds: 500));
     expect(find.text('这段需要以后回看'), findsOneWidget);
+    await tester.tap(find.text('这段需要以后回看'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('annotation-go-to-source')));
+    await _pumpUntil(tester, marker);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(firstParagraph).contains(tester.getCenter(marker)),
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('返回书库'));
+    await tester.pumpAndSettle();
+    expect(find.text('本书仓库'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('返回书库'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('标记'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('all-annotations-search')),
+      book.title,
+    );
+    await tester.pumpAndSettle(const Duration(milliseconds: 500));
+    await tester.tap(find.text('这段需要以后回看'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('annotation-go-to-source')));
+    await _pumpUntil(tester, marker);
+    await tester.pumpAndSettle();
+    expect(
+      tester.getRect(firstParagraph).contains(tester.getCenter(marker)),
+      isTrue,
+    );
+    await tester.tap(find.byTooltip('返回书库'));
+    await tester.pumpAndSettle();
+    expect(find.text('知识仓库'), findsOneWidget);
   });
 
   _pdfAnnotationTest();
@@ -172,10 +233,12 @@ void _pdfAnnotationTest() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('open-reader-button')));
     await _pumpUntil(tester, find.byKey(const Key('reader-page-indicator')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('标记区域'));
     await tester.pumpAndSettle();
     await tester.drag(find.byType(RegionMarkLayer), const Offset(160, 110));
     await _pumpUntil(tester, find.text('给这个标记写备注'));
+    await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField).last, 'PDF 区域备注');
     await tester.tap(find.text('保存标记'));
     await tester.pumpAndSettle();
@@ -188,5 +251,7 @@ void _pdfAnnotationTest() {
       find.byKey(Key('annotation-marker-${saved.single.id}')),
       findsOneWidget,
     );
+    await tester.tap(find.byTooltip('返回书库'));
+    await tester.pumpAndSettle();
   });
 }

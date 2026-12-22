@@ -12,7 +12,7 @@ import '../storage/app_paths.dart';
 
 const moyeBackupFormat = 'moye-backup';
 const moyeBackupVersion = 1;
-const moyeAppVersion = '1.4.0+8';
+const moyeAppVersion = '1.4.3+11';
 
 class BackupException implements Exception {
   const BackupException(this.message, [this.cause]);
@@ -202,6 +202,14 @@ class BackupService {
           : paths.relativeFor(file);
       files.sort((a, b) => archivePathFor(a).compareTo(archivePathFor(b)));
 
+      // Work exclusively on the snapshot. Normalize old dangling references
+      // before hashing so new packages restore without a compatibility step.
+      final snapshot = _validateSnapshot(
+        databaseFile: databaseSnapshot,
+        schemaVersion: database.schemaVersion,
+        included: files.map(archivePathFor).toSet(),
+        repairLegacyImages: true,
+      );
       final entries = <BackupFileEntry>[];
       var totalBytes = 0;
       for (final file in files) {
@@ -218,7 +226,7 @@ class BackupService {
         appVersion: moyeAppVersion,
         schemaVersion: database.schemaVersion,
         createdAt: DateTime.now().toUtc(),
-        bookCount: _countBooks(),
+        bookCount: snapshot.bookCount,
         files: entries,
       );
       final manifestFile = File(p.join(work.path, 'manifest.json'));
@@ -295,7 +303,7 @@ class BackupService {
       if (decoded is! Map) {
         throw const BackupException('备份清单格式错误');
       }
-      final manifest = BackupManifest.fromJson(
+      var manifest = BackupManifest.fromJson(
         Map<String, Object?>.from(decoded),
       );
       if (manifest.schemaVersion > librarySchemaVersion) {
@@ -334,15 +342,42 @@ class BackupService {
         }
       }
 
+      // An image still in the ZIP but absent from the manifest is corruption,
+      // not the old delete bug. Never silently drop that recoverable image.
+      if (seen.contains('manifest.json') ||
+          entriesByName.length != seen.length + 1) {
+        throw const BackupException('备份内容与文件清单不一致');
+      }
       final databaseFile = File(p.join(staging.path, 'database', 'library.db'));
       if (!await databaseFile.exists()) {
         throw const BackupException('备份缺少 database/library.db');
       }
-      await _validateStagedDatabase(
+      // Every listed file has already passed its original size and hash checks.
+      final snapshot = _validateSnapshot(
         databaseFile: databaseFile,
-        staging: staging,
-        manifest: manifest,
+        schemaVersion: manifest.schemaVersion,
+        included: seen,
+        repairLegacyImages: manifest.appVersion == '1.4.0+8',
       );
+      if (snapshot.repaired) {
+        // Only the staging copy changed. The next launch must verify its new
+        // bytes as strictly as the rest of the package before swapping data.
+        final updated = BackupFileEntry(
+          path: 'database/library.db',
+          size: await databaseFile.length(),
+          sha256: await _sha256(databaseFile),
+        );
+        manifest = BackupManifest(
+          appVersion: manifest.appVersion,
+          schemaVersion: manifest.schemaVersion,
+          createdAt: manifest.createdAt,
+          bookCount: snapshot.bookCount,
+          files: [
+            for (final entry in manifest.files)
+              if (_safePath(entry.path) == updated.path) updated else entry,
+          ],
+        );
+      }
       final manifestFile = File(p.join(staging.path, 'manifest.json'));
       await manifestFile.writeAsString(
         const JsonEncoder.withIndent('  ').convert(manifest.toJson()),
@@ -528,11 +563,6 @@ class BackupService {
     }
   }
 
-  int _countBooks() {
-    final rows = database.raw.select('SELECT COUNT(*) AS count FROM books');
-    return (rows.first['count'] as int?) ?? 0;
-  }
-
   static Future<void> _validateStagedPackage(
     Directory staging,
     BackupManifest manifest,
@@ -560,26 +590,31 @@ class BackupService {
     if (!await databaseFile.exists()) {
       throw const BackupException('备份缺少 database/library.db');
     }
-    await _validateStagedDatabase(
+    _validateSnapshot(
       databaseFile: databaseFile,
-      staging: staging,
-      manifest: manifest,
+      schemaVersion: manifest.schemaVersion,
+      included: seen,
     );
   }
 
-  static Future<void> _validateStagedDatabase({
+  static ({int bookCount, bool repaired}) _validateSnapshot({
     required File databaseFile,
-    required Directory staging,
-    required BackupManifest manifest,
-  }) async {
-    final db = sqlite3.open(databaseFile.path, mode: OpenMode.readOnly);
+    required int schemaVersion,
+    required Set<String> included,
+    bool repairLegacyImages = false,
+  }) {
+    if (!included.contains('database/library.db')) {
+      throw const BackupException('备份清单缺少 database/library.db');
+    }
+    final db = sqlite3.open(
+      databaseFile.path,
+      mode: repairLegacyImages ? OpenMode.readWrite : OpenMode.readOnly,
+    );
     try {
       final version =
           db.select('PRAGMA user_version').first.columnAt(0) as int? ?? 0;
-      if (version != manifest.schemaVersion) {
-        throw BackupException(
-          '备份清单版本 $version 与数据库版本 ${manifest.schemaVersion} 不一致',
-        );
+      if (version != schemaVersion) {
+        throw BackupException('备份清单版本 $schemaVersion 与数据库版本 $version 不一致');
       }
       final integrity = db.select('PRAGMA integrity_check');
       if (integrity.isEmpty ||
@@ -590,27 +625,58 @@ class BackupService {
         throw const BackupException('备份数据库外键检查失败');
       }
 
-      final requiredPaths = <String>[
-        for (final row in db.select('SELECT relative_path FROM books'))
-          row['relative_path'] as String,
-        for (final row in db.select(
-          'SELECT cover_path FROM books WHERE cover_path IS NOT NULL',
-        ))
-          row['cover_path'] as String,
-        for (final row in db.select(
-          'SELECT image_path FROM annotations WHERE image_path IS NOT NULL',
-        ))
-          row['image_path'] as String,
-      ];
-      for (final relativePath in requiredPaths) {
-        if (relativePath.trim().isEmpty) continue;
+      bool contains(String relativePath) {
         final safe = _safePath(relativePath);
         _checkAllowedBackupPath(safe);
-        final target = File(p.joinAll([staging.path, ...safe.split('/')]));
-        if (!await target.exists()) {
-          throw BackupException('备份缺少数据库引用的文件：$safe');
+        return included.contains(safe);
+      }
+
+      final books = db.select('SELECT relative_path, cover_path FROM books');
+      for (final book in books) {
+        for (final name in ['relative_path', 'cover_path']) {
+          final path = book[name] as String?;
+          if (path != null && !contains(path)) {
+            throw BackupException('备份缺少数据库引用的文件：$path');
+          }
         }
       }
+      final missing = <String>[];
+      if (version >= 2) {
+        final marks = db.select(
+          'SELECT id, book_id, kind, image_path FROM annotations WHERE image_path IS NOT NULL',
+        );
+        for (final mark in marks) {
+          final path = mark['image_path'] as String;
+          if (contains(path)) continue;
+          final id = mark['id'] as String;
+          // 1.4.0 deleted the PNG but left a detached record. Never discard
+          // notes or accept missing images for books still in the library.
+          if (!repairLegacyImages ||
+              version != 5 ||
+              mark['book_id'] != null ||
+              mark['kind'] != 'region' ||
+              path != 'attachments/annotations/$id.png') {
+            throw BackupException('备份缺少数据库引用的文件：$path');
+          }
+          missing.add(id);
+        }
+      }
+      if (missing.isNotEmpty) {
+        db.execute('BEGIN IMMEDIATE');
+        try {
+          for (final id in missing) {
+            db.execute(
+              'UPDATE annotations SET image_path = NULL WHERE id = ? AND book_id IS NULL',
+              [id],
+            );
+          }
+          db.execute('COMMIT');
+        } catch (_) {
+          db.execute('ROLLBACK');
+          rethrow;
+        }
+      }
+      return (bookCount: books.length, repaired: missing.isNotEmpty);
     } finally {
       db.close();
     }

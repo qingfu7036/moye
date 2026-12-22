@@ -8,6 +8,7 @@ import 'package:intl/intl.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/models/annotation.dart';
+import 'annotation_detail.dart';
 import '../../../core/models/book.dart';
 
 /// The per-book annotation warehouse. Region screenshots, notes and their
@@ -189,60 +190,8 @@ class _BookAnnotationsPageState extends ConsumerState<BookAnnotationsPage> {
     );
   }
 
-  Future<void> _showDetail(RegionAnnotation annotation) async {
-    final image = annotation.imagePath == null
-        ? null
-        : ref
-              .read(appServicesProvider)
-              .paths
-              .resolveRelative(annotation.imagePath!);
-    await showDialog<void>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: Text(_locationLabel(annotation)),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (image != null && image.existsSync())
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.file(image, width: 340, fit: BoxFit.contain),
-                ),
-              const SizedBox(height: 12),
-              SelectableText(
-                annotation.note.isEmpty ? '（无备注）' : annotation.note,
-              ),
-              if (annotation.quote.isNotEmpty) ...[
-                const SizedBox(height: 8),
-                Text(
-                  '原文：${annotation.quote}',
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
-              ],
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  String _locationLabel(RegionAnnotation annotation) {
-    if (annotation.pageNumber != null) {
-      return '第 ${annotation.pageNumber} 页';
-    }
-    if (annotation.chapterIndex != null) {
-      return '第 ${annotation.chapterIndex! + 1} 章';
-    }
-    return '区域标记';
-  }
+  Future<void> _showDetail(RegionAnnotation annotation) =>
+      showAnnotationDetail(context, ref, annotation, _book?.title ?? '本书标记');
 }
 
 class _AnnotationCard extends StatelessWidget {

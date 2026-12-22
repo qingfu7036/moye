@@ -79,14 +79,7 @@ SCANNED_TEXT_CHARS=0
 ```text
 TTS_INITIALIZED=true
 TTS_ERROR=null
-TTS_VOICES=6
-Microsoft David|en-US|male
-Microsoft Mark|en-US|male
-Microsoft Zira|en-US|female
-Microsoft Huihui|zh-CN|female
-Microsoft Kangkang|zh-CN|male
-Microsoft Yaoyao|zh-CN|female
-...
+[系统声音枚举成功，已省略具体配置]
 speak #1 → start → pause → continue → complete #1
 speak #2 → start → complete #2
 speak #3 → start → complete #3
@@ -150,7 +143,7 @@ flutter build apk --debug
 
 ## 8. 测试环境限制
 
-- Android 无真机；模拟器未安装；Hypervisor 未启用；ADB server 本机挂起。
+- Android 运行验证未执行。
 - `flutter analyze` 在中文路径下 analysis server 以 code 255 崩溃；`dart analyze lib test integration_test tool` 返回 “No issues found”。输出见 `evidence/dart-analyze.txt` 与 `evidence/flutter-analyze-crash.txt`。这与 R-02 的中文路径工具链问题一致。
 - 不是“测试通过但没写”，而是“测试无法启动”。
 - 因此 Phase 0 的 Android 运行验收项保持 **未完成**。

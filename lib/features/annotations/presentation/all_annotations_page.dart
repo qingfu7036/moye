@@ -2,10 +2,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:intl/intl.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/models/annotation.dart';
+import 'annotation_detail.dart';
 
 class AllAnnotationsPage extends ConsumerStatefulWidget {
   const AllAnnotationsPage({super.key});
@@ -93,55 +93,8 @@ class _AllAnnotationsPageState extends ConsumerState<AllAnnotationsPage> {
     });
   }
 
-  Future<void> _show(AnnotationWithBook item) async {
-    final annotation = item.annotation;
-    final image = annotation.imagePath == null
-        ? null
-        : ref
-              .read(appServicesProvider)
-              .paths
-              .resolveRelative(annotation.imagePath!);
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(item.bookTitle),
-        content: SingleChildScrollView(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (image != null && image.existsSync())
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.file(image, width: 360, fit: BoxFit.contain),
-                ),
-              const SizedBox(height: 12),
-              Text(
-                _locationLabel(annotation),
-                style: Theme.of(dialogContext).textTheme.labelMedium,
-              ),
-              const SizedBox(height: 8),
-              SelectableText(
-                annotation.note.isEmpty ? '（无备注）' : annotation.note,
-              ),
-              const SizedBox(height: 8),
-              Text(
-                DateFormat('yyyy-MM-dd HH:mm')
-                    .format(annotation.createdAt.toLocal()),
-                style: Theme.of(dialogContext).textTheme.bodySmall,
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
-    );
-  }
+  Future<void> _show(AnnotationWithBook item) =>
+      showAnnotationDetail(context, ref, item.annotation, item.bookTitle);
 
   @override
   Widget build(BuildContext context) {
@@ -159,7 +112,7 @@ class _AllAnnotationsPageState extends ConsumerState<AllAnnotationsPage> {
                 Text('知识仓库', style: theme.textTheme.headlineMedium),
                 const SizedBox(height: 4),
                 Text(
-                  '所有书籍的区域标记与备注；按备注或原文搜索。',
+                  '可按书名、备注或原文搜索标记。',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurface.withValues(alpha: 0.55),
                   ),
@@ -269,7 +222,7 @@ class _AnnotationCard extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      _locationLabel(annotation),
+                      annotationLocation(annotation),
                       style: theme.textTheme.labelSmall?.copyWith(
                         color: theme.colorScheme.onSurface.withValues(
                           alpha: 0.5,
@@ -297,13 +250,4 @@ class _AnnotationCard extends StatelessWidget {
       ),
     );
   }
-}
-
-String _locationLabel(RegionAnnotation annotation) {
-  if (annotation.pageNumber != null) return '第 ${annotation.pageNumber} 页';
-  if (annotation.chapterIndex != null) {
-    return '第 ${annotation.chapterIndex! + 1} 章 · '
-        '第 ${(annotation.blockIndex ?? 0) + 1} 段';
-  }
-  return '标记';
 }

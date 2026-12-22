@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../../../core/models/book.dart';
@@ -86,7 +88,9 @@ class LibraryToolbar extends StatelessWidget {
                     ),
                     const SizedBox(height: 3),
                     Text(
-                      '书籍文件已复制到应用私有目录；原始文件移动后不影响书库。',
+                      Platform.isWindows
+                          ? '把 PDF、EPUB 等文件拖入窗口即可导入，原文件会保留。'
+                          : '书籍文件已复制到应用私有目录；原始文件移动后不影响书库。',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: scheme.onSurface.withValues(alpha: 0.5),
                       ),
@@ -97,8 +101,9 @@ class LibraryToolbar extends StatelessWidget {
               const SizedBox(width: 12),
               IconButton(
                 tooltip: '刷新书库',
-                visualDensity:
-                    compact ? VisualDensity.compact : VisualDensity.standard,
+                visualDensity: compact
+                    ? VisualDensity.compact
+                    : VisualDensity.standard,
                 onPressed: importing ? null : onRefresh,
                 icon: const Icon(Icons.refresh_rounded, size: 20),
               ),

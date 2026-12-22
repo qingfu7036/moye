@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../features/library/presentation/book_import_host.dart';
 import 'app_router.dart';
 import 'theme.dart';
 
@@ -15,6 +16,7 @@ class MoyeApp extends ConsumerWidget {
       title: '墨页',
       debugShowCheckedModeBanner: false,
       routerConfig: router,
+      builder: (context, child) => BookImportHost(child: child!),
       theme: moyeTheme(Brightness.light),
       darkTheme: moyeTheme(Brightness.dark),
       themeMode: ThemeMode.system,

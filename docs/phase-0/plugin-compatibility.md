@@ -10,7 +10,7 @@
 | `pdfrx` | 2.11.0 | PDFium 渲染、文字层、选区 | 通过 | 构建通过，运行未验证 |
 | `pdfrx_engine` | 0.9.0 | PDF 引擎抽象 | 通过 | 构建通过 |
 | `pdfium_flutter` / `pdfium_dart` | 0.4.1 | 原生 PDFium | 通过 | 构建通过 |
-| `flutter_tts` | 4.2.5 | 系统 TTS | 通过，6 声音 | 构建通过，运行未验证 |
+| `flutter_tts` | 4.2.5 | 系统 TTS | 通过，已枚举声音 | 构建通过，运行未验证 |
 | `archive` | 4.6.0 | EPUB/DOCX ZIP | 通过 | 通过 |
 | `xml` | 7.1.0 | OOXML / OPF | 通过 | 通过 |
 | `html` | 0.15.7 | XHTML DOM | 通过 | 通过 |
@@ -37,7 +37,7 @@ pdfrx >=2.11.0 is incompatible with epubx >=3.0.0.
 
 ### 2.2 `pdfrx` Windows 构建需要符号链接
 
-官方 README 明确：Windows native assets 构建使用 symlink，需开启 Developer Mode。本机未开启，但当前管理员 shell 有符号链接权限，构建成功。
+官方 README 明确：Windows native assets 构建使用 symlink，需开启 Developer Mode。构建需要符号链接权限。
 
 影响：普通开发者/CI 使用非管理员 shell 时可能直接失败。Phase 1 的构建文档必须包含 Developer Mode 或管理员权限要求。
 

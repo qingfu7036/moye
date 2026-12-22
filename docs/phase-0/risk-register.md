@@ -4,7 +4,7 @@
 
 | ID | 优先级 | 风险 | 现状证据 | 影响 | 缓解方案 | 关闭阶段 |
 |---|---|---|---|---|---|---|
-| R-01 | P0 | Android 运行验证缺失 | 无真机；模拟器不可用；ADB start-server 挂起 | Android 的 PDF/TTS 能力未被真实证明，不能宣称 Phase 0 全平台通过 | 用户提供 Android 真机，开 USB 调试；安装 APK，执行 PDF 选区、TTS 声音/暂停测试；必要时另装模拟器 | Phase 0 复核 |
+| R-01 | P0 | Android 运行验证缺失 | 尚未进行设备运行验证 | Android 的 PDF/TTS 能力未被真实证明，不能宣称 Phase 0 全平台通过 | 用户提供 Android 真机，开 USB 调试；安装 APK，执行 PDF 选区、TTS 声音/暂停测试；必要时另装模拟器 | Phase 0 复核 |
 | R-02 | P0 | 仓库中文路径导致 Android 构建失败 | 直接 Gradle 构建失败；ASCII 副本成功 | 构建不可复现，CI 无法直接工作 | 仓库迁移至 ASCII 路径，或固定 ASCII 构建副本脚本；不要只依赖 `overridePathCheck` | Phase 1 前 |
 | R-03 | P1 | EPUB 生产引擎未定 | 自建解析器只覆盖样例子集；`epubx` 与 pdfrx 冲突 | EPUB3 CSS、脚注、ruby、表格、复杂 CFI 可能无法达 V1 标准 | Phase 2 前单独对比 Readium、epub.js WebView、增强自建引擎；做 10 本真实 EPUB 验收 | Phase 2 |
 | R-04 | P1 | 自建 CFI 只覆盖元素级与简单文本偏移 | 示例 CFI 经 epub.js 解析；跨节点范围未做 | 标注在复杂 EPUB 中可能偏移或无法恢复 | 保存 quote + 前后文 + spine + block + charOffset；生产 CFI 交给成熟引擎；异常时提示用户重锚定 | Phase 2 |
@@ -18,7 +18,7 @@
 | R-12 | P1 | 数据层尚未实现 | Phase 0 仅 JSON 锚点 | 不能进入真实书库/标注/备份 | Phase 1 建 SQLite 迁移、事务、外键、索引；禁止直接沿用 JSON | Phase 1 |
 | R-13 | P1 | 备份/恢复未验证 | Phase 5 才做 | 跨设备迁移失败可能损坏数据 | `.moye` 临时目录 + manifest 校验 + 哈希 + 原子替换 + 回滚；做损坏/磁盘不足测试 | Phase 5 |
 | R-14 | P1 | 大文件/大书库性能未验证 | 只用 3 页 PDF、2 章 EPUB、23 块 DOCX | 100 本书或数百页 PDF 可能卡顿/OOM | Phase 1/6 做 100 本导入、数百页 PDF、长 EPUB；解析/哈希进 isolate；分页缓存预算 | Phase 1/6 |
-| R-15 | P2 | Windows Developer Mode / 管理员符号链接要求 | pdfrx 文档要求；本机靠管理员权限 | 新开发机首次构建失败 | 构建前置检查脚本；文档明确；CI 使用管理员/已启用 Developer Mode 的 runner | Phase 1 |
+| R-15 | P2 | Windows Developer Mode / 管理员符号链接要求 | pdfrx 文档要求 | 新开发机首次构建失败 | 构建前置检查脚本；文档明确；CI 使用管理员/已启用 Developer Mode 的 runner | Phase 1 |
 | R-16 | P2 | `flutter_tts` 未来 Kotlin 兼容警告 | Flutter 构建警告 | 升级 Flutter 后可能构建失败 | 锁 Flutter 3.47.9；Phase 4 评估新版本/fork | Phase 4 |
 | R-17 | P2 | `pdfrx` `material_ui` 类型分裂 | PDF 组件与 Flutter Material 类型不同 | 自定义菜单/主题集成成本 | 统一 UI 主题策略；避免混用菜单类型；跟踪 pdfrx 版本 | Phase 2 |
 | R-18 | P2 | EPUB/DOCX 解析在主 isolate | 原型直接 `parse()` | 大文件打开时 UI 卡顿/ANR | parse 移入 isolate；大小上限；可取消加载 | Phase 2 |

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 
 import '../../../../app/theme.dart';
@@ -106,7 +108,9 @@ class _EmptyLibrary extends StatelessWidget {
               Text('书库还是空的', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 8),
               Text(
-                '导入 PDF、EPUB、DOCX、DOC、TXT 或 Markdown。书籍会复制到应用私有目录，原文件移动或删除不会影响书库。',
+                Platform.isWindows
+                    ? '从文件夹把 PDF、EPUB 等文件拖进窗口，或点击下方按钮。墨页会保存副本，原文件会保留。'
+                    : '导入 PDF、EPUB、DOCX、DOC、TXT 或 Markdown。书籍会复制到应用私有目录，原文件移动或删除不会影响书库。',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: theme.colorScheme.onSurface.withValues(alpha: 0.58),
@@ -156,10 +160,7 @@ class _NoResults extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
-          OutlinedButton(
-            onPressed: onClear,
-            child: const Text('重置筛选'),
-          ),
+          OutlinedButton(onPressed: onClear, child: const Text('重置筛选')),
         ],
       ),
     );

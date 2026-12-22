@@ -11,13 +11,16 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../app/providers.dart';
 import '../../../core/epub/epub_parser.dart';
+import '../../../core/epub/epub_reader_source.dart';
 import '../../../core/models/annotation.dart';
 import '../../../core/models/book.dart';
 import '../../../core/models/bookmark.dart';
 import '../../../core/tts/tts_service.dart';
 import '../../library/data/library_repository.dart';
+import 'epub_anchor.dart';
 import 'widgets/epub_image_block.dart';
 import 'widgets/bookmarks_sheet.dart';
+import 'widgets/reader_bookmarks.dart';
 import 'widgets/region_mark_layer.dart';
 import 'widgets/tts_sheet.dart';
 
@@ -287,9 +290,14 @@ class _EpubSpanTable extends StatelessWidget {
 }
 
 class EpubReaderPage extends ConsumerStatefulWidget {
-  const EpubReaderPage({super.key, required this.bookId});
+  const EpubReaderPage({
+    super.key,
+    required this.bookId,
+    this.initialAnnotation,
+  });
 
   final String bookId;
+  final RegionAnnotation? initialAnnotation;
 
   @override
   ConsumerState<EpubReaderPage> createState() => _EpubReaderPageState();
@@ -298,6 +306,7 @@ class EpubReaderPage extends ConsumerStatefulWidget {
 class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   static const double _baseFontSize = 19;
 
+  final ScrollOffsetController _offset = ScrollOffsetController();
   final ItemScrollController _scroll = ItemScrollController();
   final ItemPositionsListener _positions = ItemPositionsListener.create();
   final GlobalKey _captureKey = GlobalKey();
@@ -306,6 +315,23 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   late final TtsService _tts;
 
   EpubDocument? _document;
+  EpubImages? _images;
+  late final EpubProgressIndex _index;
+  double _withinBlock = 0;
+  bool _atEnd = false;
+  bool _restoreOffset = false;
+  final GlobalKey _resumingImage = GlobalKey();
+
+  double get _fraction => _index.fraction(
+    _chapterIndex,
+    _currentBlock,
+    _withinBlock,
+    reachedEnd: _atEnd,
+  );
+
+  String get _percentLabel =>
+      _atEnd ? '100%' : '${(_fraction * 1000).floor().clamp(0, 999) / 10}%';
+
   Book? _book;
   Object? _error;
   Timer? _saveDebounce;
@@ -325,7 +351,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   double _paragraphSpacing = 11;
   int _paletteIndex = 0;
   int _ttsHighlightBlock = -1;
-  List<RegionAnnotation> _annotations = const [];
+  final EpubAnchors _anchors = EpubAnchors();
   bool _marking = false;
   bool _searchOpen = false;
   bool _suppressPositionUpdates = false;
@@ -361,6 +387,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
 
   @override
   void dispose() {
+    unawaited(_images?.dispose());
     _positions.itemPositions.removeListener(_onPositions);
     _tts
       ..removeListener(_onTtsChanged)
@@ -385,13 +412,15 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           .paths
           .resolveRelative(book.relativePath);
       if (!await file.exists()) throw StateError('书籍文件不存在');
-      final bytes = await file.readAsBytes();
-      final document = const EpubParser().parse(bytes);
+      final document = await openEpub(file.path);
+      if (!mounted) return;
       final progress = await _repository.getProgress(book.id);
       final settings = await _repository.getReaderSettings();
       final annotations = await _repository.listAnnotations(book.id);
       var chapter = 0;
       var block = 0;
+      var within = 0.0;
+      var finished = false;
       final anchor = progress?.anchorJson;
       if (anchor != null) {
         try {
@@ -399,9 +428,32 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           if (decoded is Map) {
             chapter = (decoded['chapter'] as num?)?.toInt() ?? 0;
             block = (decoded['block'] as num?)?.toInt() ?? 0;
+            if (decoded['withinBlock'] case final num saved
+                when saved.isFinite) {
+              within = saved.toDouble().clamp(0.0, 1.0);
+            }
+            finished = decoded['reachedEnd'] == true;
           }
         } catch (_) {
           // Ignore a corrupt anchor and start at the first chapter.
+        }
+      }
+      for (final annotation in annotations) {
+        _anchors.add(annotation);
+      }
+      final target = widget.initialAnnotation;
+      if (target != null &&
+          target.bookId == book.id &&
+          target.chapterIndex != null) {
+        chapter = target.chapterIndex!;
+        block = target.blockIndex ?? 0;
+        if (target.anchor?['type'] == 'epub' &&
+            target.anchor?['version'] == 1) {
+          _anchors.revealId = target.id;
+        } else {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _message('旧标记仅保存了截图和阅读位置，已定位到附近段落');
+          });
         }
       }
       await _repository.markOpened(book.id);
@@ -409,12 +461,23 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
       setState(() {
         _book = book;
         _document = document;
+        _images = EpubImages(file.path);
+        _index = EpubProgressIndex(document);
         final requested = document.chapters.isEmpty
             ? 0
             : chapter.clamp(0, document.chapters.length - 1);
         _chapterIndex = _firstReadableChapter(document, requested);
-        _initialBlock = _chapterIndex == requested ? block : 0;
+        _initialBlock = _chapterIndex == requested
+            ? block.clamp(0, math.max(0, (_chapter?.blocks.length ?? 0) - 1))
+            : 0;
         _currentBlock = _initialBlock;
+        if (target == null &&
+            chapter == _chapterIndex &&
+            _initialBlock == block) {
+          _withinBlock = within;
+          _atEnd = finished && _index.lastChapter(chapter);
+          _restoreOffset = within > 0;
+        }
         _fontSize =
             (double.tryParse(settings['reader.epub.fontSize'] ?? '') ??
                     _fontSize)
@@ -431,7 +494,6 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
             int.tryParse(settings['reader.epub.palette'] ?? '') ??
             _paletteIndex;
         _paletteIndex = savedPalette.clamp(0, _epubPalettes.length - 1);
-        _annotations = annotations;
       });
     } catch (error) {
       if (mounted) setState(() => _error = error);
@@ -439,13 +501,44 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   }
 
   void _onPositions() {
-    if (_suppressPositionUpdates) return;
-    final positions = _positions.itemPositions.value;
+    final chapter = _chapter;
+    if (_suppressPositionUpdates || chapter == null || !mounted) return;
+    final positions = _positions.itemPositions.value.where(
+      (item) => item.itemTrailingEdge > 0 && item.itemLeadingEdge < 1,
+    );
     if (positions.isEmpty) return;
+    if (_restoreOffset) {
+      if (chapter.blocks[_initialBlock].kind == EpubBlockKind.image) return;
+      final anchor = positions
+          .where((p) => p.index == _initialBlock)
+          .firstOrNull;
+      if (anchor == null || !_scroll.isAttached) return;
+      final viewport = _captureKey.currentContext?.size?.height;
+      if (viewport == null || viewport <= 0) return;
+      final blockHeight = anchor.itemTrailingEdge - anchor.itemLeadingEdge;
+      final delta =
+          viewport * (anchor.itemLeadingEdge + blockHeight * _withinBlock);
+      if (_applyRestoredOffset(delta)) return;
+    }
     final first = positions.reduce((a, b) => a.index < b.index ? a : b);
-    if (first.index == _currentBlock) return;
+    final last = positions.reduce((a, b) => a.index > b.index ? a : b);
+    final height = first.itemTrailingEdge - first.itemLeadingEdge;
+    final fraction = height <= 0
+        ? 0.0
+        : (-first.itemLeadingEdge / height).clamp(0.0, 1.0);
+    // A short last chapter that fits on screen is not finished on entry.
+    final endVisible =
+        _index.lastChapter(_chapterIndex) &&
+        last.index == chapter.blocks.length - 1 &&
+        last.itemTrailingEdge <= 1.0001;
+    final end = endVisible && (_atEnd || first.index > 0 || fraction > 0);
+    final previousLabel = _percentLabel;
+    final changedBlock = first.index != _currentBlock;
+    if (!changedBlock && fraction == _withinBlock && end == _atEnd) return;
     _currentBlock = first.index;
-    if (mounted) setState(() {});
+    _withinBlock = fraction;
+    _atEnd = end;
+    if (changedBlock || previousLabel != _percentLabel) setState(() {});
     _scheduleSave();
   }
 
@@ -474,6 +567,9 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
       blockIndex: block,
       cfi: document.cfiFor(chapter, block),
       chapterCount: document.chapters.length,
+      readingFraction: _fraction,
+      withinBlock: _withinBlock,
+      reachedEnd: _atEnd,
     );
     await _repository.saveReaderSetting(
       'reader.epub.fontSize',
@@ -501,6 +597,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     } catch (error) {
       if (mounted) _message('阅读位置保存失败：$error');
     }
+    await _images?.dispose();
     if (mounted) {
       ref.invalidate(libraryBooksProvider);
       ref.invalidate(storageStatsProvider);
@@ -515,6 +612,11 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final next = _firstReadableChapter(document, requested);
     if (next == _chapterIndex) return;
     setState(() {
+      _restoreOffset = false;
+      _withinBlock = 0;
+      _atEnd = false;
+      _listGeneration++;
+      _suppressPositionUpdates = false;
       _chapterIndex = next;
       _initialBlock = 0;
       _currentBlock = 0;
@@ -652,6 +754,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
       onAddCurrent: _addBookmark,
       onJump: _jumpBookmark,
     );
+    if (mounted) ref.invalidate(readerBookmarks(widget.bookId));
   }
 
   void _toggleSearch() {
@@ -741,6 +844,9 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final chapter = _firstReadableChapter(document, chapterIndex);
     _suppressPositionUpdates = true;
     setState(() {
+      _restoreOffset = false;
+      _withinBlock = 0;
+      _atEnd = false;
       _chapterIndex = chapter;
       _initialBlock = blockIndex;
       _currentBlock = blockIndex;
@@ -752,7 +858,10 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
         _scroll.jumpTo(index: blockIndex, alignment: 0);
       }
       Future<void>.delayed(const Duration(milliseconds: 150), () {
-        if (mounted) _suppressPositionUpdates = false;
+        if (mounted) {
+          _suppressPositionUpdates = false;
+          _onPositions();
+        }
       });
     });
     _scheduleSave();
@@ -911,13 +1020,23 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final last = positions
         .map((position) => position.index)
         .reduce((a, b) => a > b ? a : b);
-    final next = last + 1;
-    if (next < chapter.blocks.length && _scroll.isAttached) {
+    final tail = positions.firstWhere((p) => p.index == last);
+    final height = _captureKey.currentContext?.size?.height ?? 0;
+    if (tail.itemTrailingEdge > 1.0001 && height > 0 && _scroll.isAttached) {
+      _offset.animateScroll(
+        offset: height * 0.9,
+        duration: const Duration(milliseconds: 220),
+      );
+    } else if (last + 1 < chapter.blocks.length && _scroll.isAttached) {
       _scroll.scrollTo(
-        index: next,
+        index: last + 1,
         alignment: 0,
         duration: const Duration(milliseconds: 220),
       );
+    } else if (_index.lastChapter(_chapterIndex)) {
+      setState(() => _atEnd = true);
+      _scheduleSave();
+      _message('已到全书末尾');
     } else {
       _goToChapter(_chapterIndex + 1);
     }
@@ -931,6 +1050,15 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final first = positions
         .map((position) => position.index)
         .reduce((a, b) => a < b ? a : b);
+    final head = positions.firstWhere((p) => p.index == first);
+    final height = _captureKey.currentContext?.size?.height ?? 0;
+    if (head.itemLeadingEdge < -0.0001 && height > 0 && _scroll.isAttached) {
+      _offset.animateScroll(
+        offset: -height * 0.9,
+        duration: const Duration(milliseconds: 220),
+      );
+      return;
+    }
     final previous = first - 1;
     if (previous >= 0 && _scroll.isAttached) {
       _scroll.scrollTo(
@@ -959,7 +1087,16 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   }
 
   Future<void> _onRegionSelected(Rect normalized) async {
+    final viewport = _captureKey.currentContext?.findRenderObject();
+    final chapter = _chapterIndex;
+    final selection = viewport is RenderBox
+        ? _anchors.capture(viewport, chapter, normalized)
+        : null;
     setState(() => _marking = false);
+    if (selection == null) {
+      _message('请框选正文、图片或表格');
+      return;
+    }
     final bytes = await captureRegion(_captureKey, normalized);
     if (!mounted) return;
     final note = await showAnnotationNoteDialog(context, imageBytes: bytes);
@@ -972,12 +1109,14 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
         width: normalized.width,
         height: normalized.height,
         note: note,
-        chapterIndex: _chapterIndex,
-        blockIndex: _currentBlock,
+        chapterIndex: chapter,
+        blockIndex: selection.firstBlock,
+        anchor: selection.anchor,
+        quote: selection.quote,
         imageBytes: bytes,
       );
       if (!mounted) return;
-      setState(() => _annotations = [annotation, ..._annotations]);
+      setState(() => _anchors.add(annotation));
       _message('已保存区域标记');
     } catch (error) {
       if (mounted) _message('保存标记失败：$error');
@@ -1253,6 +1392,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final document = _document;
     final chapter = _chapter;
     final palette = _epubPalettes[_paletteIndex];
+    final compact = MediaQuery.sizeOf(context).width < 440;
     return Scaffold(
       backgroundColor: palette.background,
       appBar: AppBar(
@@ -1284,17 +1424,29 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           ],
         ),
         actions: [
+          CurrentBookmarkButton(
+            bookId: widget.bookId,
+            enabled: chapter != null && chapter.blocks.isNotEmpty && !_marking,
+            position: (null, _chapterIndex, _currentBlock),
+            onAdd: _addBookmark,
+          ),
           IconButton(
             tooltip: '搜索',
             onPressed: document == null ? null : _toggleSearch,
             icon: const Icon(Icons.search_rounded),
           ),
           IconButton(
+            constraints: compact
+                ? const BoxConstraints.tightFor(width: 34)
+                : null,
             tooltip: '整体缩小（Ctrl+滚轮）',
             onPressed: _fontSize <= 15 ? null : () => _zoomBy(-1),
             icon: const Icon(Icons.zoom_out_rounded),
           ),
           IconButton(
+            constraints: compact
+                ? const BoxConstraints.tightFor(width: 34)
+                : null,
             tooltip: '整体放大（Ctrl+滚轮）',
             onPressed: _fontSize >= 36 ? null : () => _zoomBy(1),
             icon: const Icon(Icons.zoom_in_rounded),
@@ -1396,6 +1548,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     }
     final document = _document;
     final chapter = _chapter;
+    final bookmarks = ref.watch(readerBookmarks(widget.bookId)).value;
     if (document == null || chapter == null) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -1410,28 +1563,50 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           child: RegionMarkLayer(
             boundaryKey: _captureKey,
             marking: _marking,
-            annotations: _annotations
-                .where((annotation) => annotation.chapterIndex == _chapterIndex)
-                .toList(),
+            annotations: const [],
             onSelected: _onRegionSelected,
             onAnnotationTap: _showAnnotation,
             onCancel: () => setState(() => _marking = false),
             child: ScrollablePositionedList.builder(
               key: ValueKey('epub-chapter-$_chapterIndex-$_listGeneration'),
               itemScrollController: _scroll,
+              scrollOffsetController: _offset,
               itemPositionsListener: _positions,
               initialScrollIndex: _initialBlock.clamp(
                 0,
                 chapter.blocks.length - 1,
               ),
-              padding: const EdgeInsets.fromLTRB(22, 18, 22, 28),
+              padding: const EdgeInsets.fromLTRB(0, 18, 22, 28),
               itemCount: chapter.blocks.length,
-              itemBuilder: (context, index) => index == _ttsHighlightBlock
-                  ? Container(
-                      color: palette.muted.withValues(alpha: 0.10),
-                      child: _block(chapter.blocks[index], palette, index),
-                    )
-                  : _block(chapter.blocks[index], palette, index),
+              itemBuilder: (context, index) {
+                final bookmark = bookmarks?[(null, _chapterIndex, index)];
+                final content = _block(chapter.blocks[index], palette, index);
+                return Stack(
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(left: 22),
+                      child: index == _ttsHighlightBlock
+                          ? ColoredBox(
+                              color: palette.muted.withValues(alpha: 0.10),
+                              child: content,
+                            )
+                          : content,
+                    ),
+                    if (bookmark != null && !_marking)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        width: 22,
+                        height: 28,
+                        child: BookmarkRibbon(
+                          bookmark: bookmark,
+                          onRemove: () =>
+                              unawaited(removeReaderBookmark(ref, bookmark)),
+                        ),
+                      ),
+                  ],
+                );
+              },
             ),
           ),
         ),
@@ -1444,7 +1619,10 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
                 children: [
                   TextButton.icon(
                     key: const Key('epub-previous-page'),
-                    onPressed: _chapterIndex > 0 || _currentBlock > 0
+                    onPressed:
+                        _chapterIndex > 0 ||
+                            _currentBlock > 0 ||
+                            _withinBlock > 0
                         ? _pageBackward
                         : null,
                     icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
@@ -1473,13 +1651,25 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
                 ],
               ),
               Text(
-                '也可使用鼠标滚轮 / 触控板滚动',
+                '全书 $_percentLabel · 可使用滚轮或触控板滚动',
                 style: TextStyle(color: palette.muted, fontSize: 10),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _anchored(int index, Widget child, {bool isText = false}) {
+    return EpubAnchorBlock(
+      anchors: _anchors,
+      chapter: _chapterIndex,
+      index: index,
+      isText: isText,
+      marking: _marking,
+      onTap: _showAnnotation,
+      child: child,
     );
   }
 
@@ -1499,14 +1689,48 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
         child: SingleChildScrollView(
           key: PageStorageKey('epub-table-$_chapterIndex-$index'),
           scrollDirection: Axis.horizontal,
-          child: _EpubSpanTable(
-            rows: rows,
-            cellStyle: cellStyle,
-            palette: palette,
+          child: _anchored(
+            index,
+            _EpubSpanTable(rows: rows, cellStyle: cellStyle, palette: palette),
           ),
         ),
       ),
     );
+  }
+
+  bool _applyRestoredOffset(double delta) {
+    _restoreOffset = false;
+    if (delta.abs() < 0.5 || !_scroll.isAttached) return false;
+    _suppressPositionUpdates = true;
+    final generation = _listGeneration;
+    _offset
+        .animateScroll(offset: delta, duration: const Duration(milliseconds: 1))
+        .whenComplete(() {
+          if (mounted && _listGeneration == generation) {
+            _suppressPositionUpdates = false;
+            _onPositions();
+          }
+        });
+    return true;
+  }
+
+  void _onImageReady(int index) {
+    if (!mounted || !_restoreOffset || index != _initialBlock) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_restoreOffset) return;
+      // The position listener can still contain the 140px loading placeholder
+      // on the first decoded frame. Measure the actual rendered image now.
+      final image = _resumingImage.currentContext?.findRenderObject();
+      final viewport = _captureKey.currentContext?.findRenderObject();
+      if (image is RenderBox && viewport is RenderBox && image.hasSize) {
+        final top = image.localToGlobal(Offset.zero, ancestor: viewport).dy;
+        if (_applyRestoredOffset(top + image.size.height * _withinBlock)) {
+          return;
+        }
+      }
+      _restoreOffset = false;
+      _onPositions();
+    });
   }
 
   Widget _block(EpubBlock block, _EpubPalette palette, int index) {
@@ -1516,13 +1740,25 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
       height: _lineHeight,
     );
     if (block.kind == EpubBlockKind.image) {
-      final bytes = block.imageBytes;
-      if (bytes == null) return const SizedBox.shrink();
-      return EpubImageBlock(
-        bytes: bytes,
-        scale: _fontSize / _baseFontSize,
-        scrollKey: PageStorageKey('epub-image-$_chapterIndex-$index'),
-        onTap: () => _showImage(bytes),
+      final name = block.imageEntry;
+      if (name == null) return const SizedBox.shrink();
+      return _LazyImage(
+        key: ValueKey(name),
+        images: _images!,
+        entry: name,
+        alt: block.imageAlt,
+        onMissing: () => _onImageReady(index),
+        builder: (bytes) => EpubImageBlock(
+          key: _restoreOffset && index == _initialBlock ? _resumingImage : null,
+          onReady: _restoreOffset && index == _initialBlock
+              ? () => _onImageReady(index)
+              : null,
+          bytes: bytes,
+          scale: _fontSize / _baseFontSize,
+          scrollKey: PageStorageKey('epub-image-$_chapterIndex-$index'),
+          imageBuilder: (image) => _anchored(index, image),
+          onTap: () => _showImage(bytes),
+        ),
       );
     }
     if (block.kind == EpubBlockKind.table) {
@@ -1642,12 +1878,13 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           );
         })
         .toList();
+    final markedText = _anchored(index, child, isText: true);
     final content = linkChips.isEmpty
-        ? child
+        ? markedText
         : Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              child,
+              markedText,
               const SizedBox(height: 4),
               Wrap(spacing: 6, runSpacing: 4, children: linkChips),
             ],
@@ -1670,4 +1907,47 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           : content,
     );
   }
+}
+
+/// Keep the request stable when zoom, progress or annotation overlays change.
+class _LazyImage extends StatefulWidget {
+  const _LazyImage({
+    super.key,
+    required this.entry,
+    required this.images,
+    required this.alt,
+    required this.onMissing,
+    required this.builder,
+  });
+  final String entry;
+  final EpubImages images;
+  final String alt;
+  final VoidCallback onMissing;
+  final Widget Function(Uint8List) builder;
+
+  @override
+  State<_LazyImage> createState() => _LazyImageState();
+}
+
+class _LazyImageState extends State<_LazyImage> {
+  late final _bytes = widget.images.load(widget.entry);
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
+    future: _bytes,
+    builder: (context, result) {
+      if (result.connectionState != ConnectionState.done) {
+        return const SizedBox(
+          height: 140,
+          child: Center(child: CircularProgressIndicator()),
+        );
+      }
+      final data = result.data;
+      if (data == null || data.isEmpty) {
+        widget.onMissing();
+        return Text(widget.alt.isEmpty ? '图片无法加载' : widget.alt);
+      }
+      return widget.builder(data);
+    },
+  );
 }

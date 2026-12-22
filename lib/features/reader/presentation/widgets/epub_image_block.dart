@@ -15,12 +15,18 @@ class EpubImageBlock extends StatelessWidget {
     required this.scale,
     this.onTap,
     this.scrollKey,
+    this.imageBuilder,
+    this.onReady,
   });
 
   final Uint8List bytes;
   final double scale;
   final VoidCallback? onTap;
   final Key? scrollKey;
+  final VoidCallback? onReady;
+
+  /// Decorations that must move with the image, including region markers.
+  final Widget Function(Widget image)? imageBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -35,7 +41,16 @@ class EpubImageBlock extends StatelessWidget {
             width: width,
             fit: BoxFit.fitWidth,
             gaplessPlayback: true,
+            frameBuilder: (context, child, frame, synchronous) {
+              if (frame != null) onReady?.call();
+              return child;
+            },
+            errorBuilder: (_, _, _) {
+              onReady?.call();
+              return const Text('图片无法显示');
+            },
           );
+          final decorated = imageBuilder?.call(image) ?? image;
           final content = NotificationListener<ScrollNotification>(
             onNotification: (notification) =>
                 notification.metrics.axis == Axis.horizontal,
@@ -47,10 +62,10 @@ class EpubImageBlock extends StatelessWidget {
                   ? const ClampingScrollPhysics()
                   : const NeverScrollableScrollPhysics(),
               child: oversized
-                  ? image
+                  ? decorated
                   : SizedBox(
                       width: constraints.maxWidth,
-                      child: Center(child: image),
+                      child: Center(child: decorated),
                     ),
             ),
           );

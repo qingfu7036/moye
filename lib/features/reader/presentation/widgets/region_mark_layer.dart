@@ -3,7 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:image/image.dart' as image;
+import 'package:flutter/gestures.dart';
 
 import '../../../../core/models/annotation.dart';
 
@@ -55,7 +55,7 @@ class _RegionMarkLayerState extends State<RegionMarkLayer> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            RepaintBoundary(key: widget.boundaryKey, child: widget.child),
+            _CaptureBoundary(key: widget.boundaryKey, child: widget.child),
             if (!widget.marking)
               for (final annotation in widget.annotations)
                 _marker(annotation, size),
@@ -63,6 +63,11 @@ class _RegionMarkLayerState extends State<RegionMarkLayer> {
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  dragStartBehavior: DragStartBehavior.down,
+                  onPanCancel: () => setState(() {
+                    _start = null;
+                    _end = null;
+                  }),
                   onPanStart: (details) {
                     setState(() {
                       _start = details.localPosition;
@@ -73,7 +78,7 @@ class _RegionMarkLayerState extends State<RegionMarkLayer> {
                     setState(() => _end = details.localPosition);
                   },
                   onPanEnd: (_) {
-                    final rect = _selection;
+                    final rect = _selection?.intersect(Offset.zero & size);
                     if (rect == null || rect.width < 12 || rect.height < 12) {
                       setState(() {
                         _start = null;
@@ -163,83 +168,117 @@ class _RegionMarkLayerState extends State<RegionMarkLayer> {
     );
   }
 
-  Widget _marker(RegionAnnotation annotation, Size size) {
-    final left = annotation.left * size.width;
-    final top = annotation.top * size.height;
-    final width = annotation.width * size.width;
-    final height = annotation.height * size.height;
-    if (width < 4 || height < 4) return const SizedBox.shrink();
-    return Positioned(
-      left: left,
-      top: top,
-      width: width,
-      height: height,
+  Widget _marker(RegionAnnotation annotation, Size size) => RegionMarker(
+    annotation: annotation,
+    rect: Rect.fromLTWH(
+      annotation.left * size.width,
+      annotation.top * size.height,
+      annotation.width * size.width,
+      annotation.height * size.height,
+    ),
+    onTap: () => widget.onAnnotationTap(annotation),
+  );
+}
+
+/// Paint each fragment inside its page or content block. A multi-part mark
+/// has just one primary fragment, with the note icon and navigation key.
+class RegionMarker extends StatelessWidget {
+  const RegionMarker({
+    super.key,
+    required this.annotation,
+    required this.rect,
+    required this.onTap,
+    this.primary = true,
+  });
+
+  final RegionAnnotation annotation;
+  final Rect rect;
+  final VoidCallback onTap;
+  final bool primary;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!rect.isFinite || rect.isEmpty) return const SizedBox.shrink();
+    return Positioned.fromRect(
+      rect: rect,
       child: GestureDetector(
-        key: Key('annotation-marker-${annotation.id}'),
-        onTap: () => widget.onAnnotationTap(annotation),
-        child: Container(
+        key: primary ? Key('annotation-marker-${annotation.id}') : null,
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: DecoratedBox(
           decoration: BoxDecoration(
             color: Colors.amber.withValues(alpha: 0.16),
             border: Border.all(
               color: Colors.amber.shade700.withValues(alpha: 0.9),
-              width: 1.4,
+              width: 1.25,
             ),
             borderRadius: BorderRadius.circular(3),
           ),
-          alignment: Alignment.topRight,
-          child: Container(
-            margin: const EdgeInsets.all(2),
-            padding: const EdgeInsets.all(2),
-            decoration: const BoxDecoration(
-              color: Colors.amber,
-              shape: BoxShape.circle,
-            ),
-            child: const Icon(
-              Icons.notes_rounded,
-              size: 10,
-              color: Colors.black,
-            ),
-          ),
+          child: !primary || rect.shortestSide < 20
+              ? null
+              : const Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: EdgeInsets.all(2),
+                    child: CircleAvatar(
+                      backgroundColor: Colors.amber,
+                      radius: 7,
+                      child: Icon(
+                        Icons.notes_rounded,
+                        size: 10,
+                        color: Colors.black,
+                      ),
+                    ),
+                  ),
+                ),
         ),
       ),
     );
   }
 }
 
-/// Crops the selected visible region into a PNG. Returns null when the current
-/// platform cannot capture the reader surface; the annotation is still saved.
+class _CaptureBoundary extends SingleChildRenderObjectWidget {
+  const _CaptureBoundary({required super.key, required super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) => _RegionBoundary();
+}
+
+class _RegionBoundary extends RenderRepaintBoundary {
+  Future<ui.Image> snapshot(Rect rect, double ratio) =>
+      (layer! as OffsetLayer).toImage(rect, pixelRatio: ratio);
+}
+
+/// Rasterize only the selection. Avoid encoding, decoding and cropping an
+/// extra full-window PNG on the UI thread, particularly on high-DPI desktops.
 Future<Uint8List?> captureRegion(
   GlobalKey boundaryKey,
   Rect normalizedSelection, {
   double pixelRatio = 2,
 }) async {
+  ui.Image? crop;
   try {
     final object = boundaryKey.currentContext?.findRenderObject();
-    if (object is! RenderRepaintBoundary) return null;
-    final boundary = object;
-    final full = await boundary.toImage(pixelRatio: pixelRatio);
-    final byteData = await full.toByteData(format: ui.ImageByteFormat.png);
-    if (byteData == null) return null;
-    final decoded = image.decodePng(byteData.buffer.asUint8List());
-    if (decoded == null) return null;
-    final left = (normalizedSelection.left * decoded.width).round();
-    final top = (normalizedSelection.top * decoded.height).round();
-    final width = (normalizedSelection.width * decoded.width).round();
-    final height = (normalizedSelection.height * decoded.height).round();
-    if (width < 1 || height < 1) return null;
-    final crop = image.copyCrop(
-      decoded,
-      x: left.clamp(0, decoded.width - 1),
-      y: top.clamp(0, decoded.height - 1),
-      width: width.clamp(1, decoded.width - left.clamp(0, decoded.width - 1)),
-      height: height.clamp(
-        1,
-        decoded.height - top.clamp(0, decoded.height - 1),
-      ),
-    );
-    return Uint8List.fromList(image.encodePng(crop));
+    if (object is! _RegionBoundary ||
+        !object.hasSize ||
+        !normalizedSelection.isFinite) {
+      return null;
+    }
+    final size = object.size;
+    final bounds = Rect.fromLTRB(
+      normalizedSelection.left * size.width,
+      normalizedSelection.top * size.height,
+      normalizedSelection.right * size.width,
+      normalizedSelection.bottom * size.height,
+    ).intersect(Offset.zero & size);
+    if (bounds.isEmpty || pixelRatio <= 0) return null;
+    crop = await object.snapshot(bounds, pixelRatio);
+    final bytes = await crop.toByteData(format: ui.ImageByteFormat.png);
+    return bytes?.buffer.asUint8List(bytes.offsetInBytes, bytes.lengthInBytes);
   } catch (_) {
     return null;
+  } finally {
+    crop?.dispose();
   }
 }
 
@@ -293,6 +332,7 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
               ),
             if (imageBytes != null && imageBytes.isNotEmpty)
               const SizedBox(height: 12),
+            if (imageBytes == null) const Text('截图未成功，保存后仅保留位置与备注。'),
             TextField(
               controller: _controller,
               autofocus: true,

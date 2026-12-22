@@ -68,7 +68,7 @@ lib/
 |---|---|---|
 | 建立 Flutter 项目 | 通过 | 根工程 Windows + Android；`flutter --version` 与构建日志 |
 | 配置 Windows | 通过 | `flutter build windows --debug`；真实窗口可启动 |
-| 配置 Android | 构建通过，运行未验证 | `app-debug.apk` 构建成功；本机无真机，模拟器硬件虚拟化不可用 |
+| 配置 Android | 构建通过，运行未验证 | `app-debug.apk` 构建成功；未进行 Android 运行验证 |
 | 建立数据库 | 通过 | schema v1、外键、WAL、迁移事务；20 个数据库/仓库测试 |
 | 建立本地存储服务 | 通过 | 私有目录布局；相对路径越界拒绝；删除隔离区 |
 | 建立文件导入系统 | Windows 通过 | 真实 PDF 经真实 UI 导入；EPUB/DOCX 元数据单测；Android 仅构建 |
@@ -127,7 +127,7 @@ flutter test integration_test/phase1_library_test.dart -d windows
 ### 4.4 Android 构建
 
 - 构建必须在 ASCII 路径副本执行；仓库中文路径会触发 Gradle/NDK 路径问题（Phase 0 R-02）。
-- `sqlite3` 3.8 默认从 GitHub 下载预编译 Android `.so`，本机网络超时。
+- `sqlite3` 3.8 默认从 GitHub 下载预编译 Android `.so`，该阶段下载超时。
 - 解决方案：Android 使用 `eu.simonbinder:sqlite3-native-library:3.50.4`（Maven Central AAR）提供 `arm64-v8a` / `armeabi-v7a` / `x86_64` 的 `libsqlite3.so`；`sqlite3` hook 仅在 Android 使用 `system` 加载该库，Windows 保持包默认预编译库。
 - APK 只包含 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三套 ABI；三者都含 `libsqlite3.so` 与 `libflutter.so`；`libsqlite3.so` 导出 `sqlite3_open` / `sqlite3_prepare_v2` / `sqlite3_close` 符号。
 - APK 元数据：`app.moye.moye`、`versionName=1.4.0`、`minSdk=24`、`targetSdk=36`、应用名 `墨页`；APK 约 190 MiB（200,759,281 bytes）。
@@ -137,7 +137,7 @@ flutter test integration_test/phase1_library_test.dart -d windows
 
 ### 4.5 Windows 启动检查
 
-`flutter build windows --debug` 成功，直接启动 `build/windows/x64/runner/Debug/moye.exe` 后进程保持运行，窗口标题为 Unicode `墨页`（码点 0x58A8、0x9875）。本轮 PowerShell 观察输出已保存到 [evidence/windows-launch.txt](evidence/windows-launch.txt)；该检查只验证启动与窗口，不替代 Android 运行验收。
+`flutter build windows --debug` 成功，直接启动 `build/windows/x64/runner/Debug/moye.exe` 后进程保持运行，窗口标题为 Unicode `墨页`（码点 0x58A8、0x9875）。阶段启动检查摘要见 [evidence/windows-launch.txt](evidence/windows-launch.txt)；该检查只验证启动与窗口，不替代 Android 运行验收。
 
 ## 5. 数据路径
 

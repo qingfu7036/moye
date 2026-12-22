@@ -16,7 +16,7 @@ Phase 0 的目标不是做产品 UI，而是回答四个问题：
 结论：
 
 - **Windows 核心链路已真实跑通。** PDFium 文字层/字符矩形/选区、EPUB3 解析与 CFI、DOCX 结构定位、Windows 系统 TTS 都通过了真实文件与真实窗口集成测试。
-- **Android APK 已构建成功**，但当前主机没有 Android 真机，模拟器硬件虚拟化未启用，ADB server 在本机挂起，因此 **Android 上的 PDF/TTS 运行验证未完成**。不能把“构建成功”写成“Android 功能通过”。
+- **Android APK 已构建成功**，但**Android 上的 PDF/TTS 运行验证未完成**。不能把“构建成功”写成“Android 功能通过”。
 - **仓库中文路径是 Android 构建阻塞项。** 直接构建失败；复制到 ASCII 路径后才成功。`android.overridePathCheck=true` 不足以解决 NDK/CMake 阶段的问题。
 - **EPUB 生产引擎仍未选定。** Phase 0 自建了解析器并验证了 CFI，但它只覆盖样例子集；V1 必须在 Phase 2 前对 Readium、epub.js WebView、增强自建引擎做正式对比。
 - **数据层/备份/知识仓库/OCR 未实现，也不应在 Phase 0 实现。** 当前 JSON 仅用于验证锚点序列化，不是 V1 数据库。
@@ -34,7 +34,7 @@ Phase 0 的目标不是做产品 UI，而是回答四个问题：
 | 7 | PDF 文字选择和页面坐标 | **通过（程序化选区）** | 选区 70..88 回读；字符矩形真实坐标 |
 | 8 | EPUB CFI 定位 | **通过（有限）** | 生成 CFI 经 epub.js 0.3.93 解析；复杂范围未验证 |
 | 9 | DOCX 段落定位 | **通过** | `body/p[20]` + 偏移 7 |
-| 10 | Windows 本地 TTS | **通过** | 6 个系统声音；中文声音可用；暂停/继续/完成回调 |
+| 10 | Windows 本地 TTS | **通过** | 系统声音枚举成功；中文声音可用；暂停/继续/完成回调 |
 | 11 | Android 本地 TTS | **未验证** | APK 含插件与 TTS 查询声明；未在设备运行 |
 | 12 | 文字同步高亮路线 | **句子级队列通过** | 逐句提交 + 完成回调推进；单词级未实现 |
 
@@ -187,14 +187,14 @@ Windows 已实测。V1 明确句子级同步，不承诺单词级。Android 24/2
 - 扫描 PDF：文字 0 字符，但页面仍可渲染。
 - EPUB：2 章；CFI `epubcfi(/6/2[ch1]!/4/2/6/1:4)` 经 epub.js 0.3.93 解析，输出见 `evidence/cfi-epubjs.txt`。
 - DOCX：23 块；`body/p[20]` 偏移 7；表格/图片/链接存在。
-- TTS：6 个 Windows 声音；中文可用；`pause → continue → complete` 真实回调。
+- TTS：Windows 声音枚举成功；中文可用；`pause → continue → complete` 真实回调。
 - Android APK：含 3 个 ABI、PDFium、TTS_SERVICE 查询；Debug 180 MB。
 
 详细输出见 [test-report.md](test-report.md) 与 [evidence/](evidence/)。
 
 ## 8. 尚未解决的问题
 
-1. **Android 运行验证缺失（P0）**：没有真机；模拟器硬件虚拟化未启用；ADB server 挂起。
+1. **Android 运行验证缺失（P0）**：待完成设备测试。
 2. **中文路径构建阻塞（P0）**：直接构建失败；ASCII 副本成功。
 3. **EPUB 生产引擎未定（P1）**：自建解析器只覆盖样例子集。
 4. **EPUB/DOCX 文字选择交互未自动化（P1）**：SelectionArea 已接入，但没有真实拖选/菜单的自动化证据。

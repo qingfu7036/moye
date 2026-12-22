@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.4.3+11] - Windows
+
+- 从资源管理器把 PDF、EPUB 等文件拖进墨页窗口即可导入。支持一次拖入多本，阅读时也能导入并留在当前页。
+- 拖放与按钮导入共用队列，按文件内容去重。只复制文件，不移动原件。文件夹和不支持的格式会跳过。
+
+## [1.4.2+10] - Windows
+
+- 在阅读页的工具栏中直接添加或移除当前位置的书签，实心图标表示已有书签。
+- 点击 PDF 页边或 EPUB 段落旁的橙色书签即可删除该处的书签。删除后可在提示条中撤销，原来的书签位置、名称和时间一并恢复。
+- 截图时隐藏书签图标，书签列表仍保留在“更多阅读工具”中。
+
+## [1.4.1+9] - Windows
+
+- PDF 截图标记按页定位，跟随平移与缩放。书签恢复页内位置。
+- EPUB 正文标记跟随字符重排，图片和表格标记跟随内容滚动。截图仅渲染选区。
+- 本书和跨书标记详情支持回到原文。跨书搜索支持书名、备注和摘录。
+- EPUB 后台解析，图片按需解压并限量缓存。阅读进度按内容与段内位置估算。
+- 普通删书在事务内清除相关标记。备份兼容 1.4.0+8 已删书留下的缺图记录。
+
 ## [1.4.0-annotations] - 2026-11-06
 
 ### Added
@@ -120,7 +139,7 @@
 - 缺失原文件的重复导入修复；边复制边计算 SHA-256；不支持的流在落盘前拒绝。
 - 15 个数据库/仓库测试、4 个 Widget 测试、Windows 真实 UI 集成测试。
 - Phase 1 验收报告与数据库设计文档。
-- Android 构建使用 Maven Central `sqlite3-native-library` 提供三套 ABI 的 `libsqlite3.so`，绕开本机 GitHub 下载阻塞；`abiFilters` 固定为 `arm64-v8a` / `armeabi-v7a` / `x86_64`。
+- Android 构建使用 Maven Central `sqlite3-native-library` 提供三套 ABI 的 `libsqlite3.so`；`abiFilters` 固定为 `arm64-v8a` / `armeabi-v7a` / `x86_64`。
 
 ### Verified
 
@@ -131,11 +150,11 @@
 
 ### Known limitations
 
-- Android 运行未验证：无真机，模拟器硬件虚拟化不可用，ADB server 挂起。
+- Android 运行验证未完成。
 - 中文仓库路径导致 Android Gradle/NDK 构建失败；当前依赖 ASCII 构建副本。
 - Phase 1 初始版本无封面提取；已在 1.1.0-cover 中补上。阅读器、标注、知识仓库、TTS、统计、`.moye` 备份仍未实现。
 - 搜索为 `LIKE`，尚未建立 FTS5。
-- Windows 首次从零构建时 `package:sqlite3` 可能需要下载原生 DLL；本机已缓存。
+- Windows 首次从零构建时 `package:sqlite3` 可能需要下载原生 DLL。
 
 ## [0.1.0-phase0] - 2026-11-02
 
@@ -159,7 +178,7 @@
 
 ### Known limitations
 
-- Android 运行验证未完成：无真机，模拟器硬件虚拟化未启用，ADB server 挂起。
+- Android 运行验证未完成。
 - 仓库中文路径会导致 Android 构建失败；当前依赖 ASCII 副本。
 - EPUB 生产渲染引擎未选定；当前为最小原型。
 - 数据层仍为 JSON；SQLite/备份/知识仓库/OCR 未实现。

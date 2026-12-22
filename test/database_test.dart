@@ -175,6 +175,36 @@ void main() {
     expect(await repository.listBookmarks(book.id), isEmpty);
   });
 
+  test(
+    'undo preserves bookmark metadata and never replaces a newer bookmark',
+    () async {
+      final book = (await repository.importFile(_fixture('sample.pdf'))).book!;
+      final first = await repository.createBookmark(
+        bookId: book.id,
+        pageNumber: 1,
+        pageOffset: .35,
+        label: '记号',
+      );
+      await repository.deleteBookmark(first.id);
+      expect(await repository.restoreBookmark(first), isTrue);
+      final restored = (await repository.listBookmarks(book.id)).single;
+      expect(restored.id, first.id);
+      expect(restored.createdAt, first.createdAt);
+      expect(restored.pageOffset, first.pageOffset);
+      expect(restored.label, first.label);
+      await repository.deleteBookmark(first.id);
+      final newer = await repository.createBookmark(
+        bookId: book.id,
+        pageNumber: 1,
+        pageOffset: .8,
+      );
+      expect(await repository.restoreBookmark(first), isFalse);
+      expect((await repository.listBookmarks(book.id)).single.id, newer.id);
+      await repository.deleteBook(book.id);
+      expect(await repository.restoreBookmark(first), isFalse);
+    },
+  );
+
   test('persists independent speech progress', () async {
     final imported = await repository.importFile(_fixture('sample.pdf'));
     final book = imported.book!;
@@ -262,6 +292,55 @@ void main() {
     final progress = await repository.getProgress(book.id);
     expect(progress!.anchorJson, contains('"chapter":0'));
     expect(progress.anchorJson, contains('"block":1'));
+    final anchor = jsonDecode(progress.anchorJson!);
+    expect(anchor['withinBlock'], 0.0);
+    expect(anchor['reachedEnd'], isFalse);
+    expect(progress.percent, closeTo(1 / document.chapters.length, 1e-6));
+  });
+
+  test('EPUB progress uses a bounded fraction within the chapter', () async {
+    final book = (await repository.importFile(_fixture('sample.epub'))).book!;
+    for (final fraction in [-0.2, 0.0, 0.125, 1.5]) {
+      await repository.saveEpubProgress(
+        book.id,
+        chapterIndex: 0,
+        blockIndex: 2,
+        cfi: 'cfi',
+        chapterCount: 1,
+        readingFraction: fraction,
+      );
+      final progress = await repository.getProgress(book.id);
+      expect(progress!.percent, fraction.clamp(0.0, 1.0));
+      expect(jsonDecode(progress.anchorJson!)['block'], 2);
+    }
+  });
+
+  test('EPUB saves within-block position separately from completion', () async {
+    final book = (await repository.importFile(_fixture('sample.epub'))).book!;
+    for (final (within, expected, end) in [
+      (0.63, 0.63, false),
+      (0.35, 0.35, true),
+      (-0.4, 0.0, false),
+      (1.25, 1.0, false),
+      (double.nan, 0.0, false),
+    ]) {
+      await repository.saveEpubProgress(
+        book.id,
+        chapterIndex: 0,
+        blockIndex: 2,
+        cfi: 'cfi',
+        chapterCount: 1,
+        readingFraction: end ? 1 : 0.7,
+        withinBlock: within,
+        reachedEnd: end,
+      );
+      final progress = await repository.getProgress(book.id);
+      final anchor = jsonDecode(progress!.anchorJson!);
+      expect(anchor['withinBlock'], expected);
+      expect(anchor['reachedEnd'], end);
+      expect(anchor['cfi'], 'cfi');
+      expect(progress.percent, end ? 1.0 : 0.7);
+    }
   });
 
   test('creates, searches and deletes a region annotation', () async {
@@ -285,6 +364,7 @@ void main() {
     expect(all, hasLength(1));
     expect(all.single.note, '这一段是重点');
     expect(all.single.pageNumber, 3);
+    expect(all.single.anchor, isNull);
 
     final found = await repository.listAnnotations(book.id, query: '重点');
     expect(found, hasLength(1));
@@ -292,6 +372,11 @@ void main() {
     expect(global, hasLength(1));
     expect(global.single.bookTitle, isNotEmpty);
     expect(global.single.annotation.id, annotation.id);
+    expect(
+      await repository.listAllAnnotations(query: book.title),
+      hasLength(1),
+    );
+    expect(await repository.listAllAnnotations(query: '%'), isEmpty);
     final missing = await repository.listAnnotations(book.id, query: '不存在');
     expect(missing, isEmpty);
 
@@ -346,6 +431,11 @@ void main() {
   test('keeps annotations when deleting a book with keepAnnotations', () async {
     final imported = await repository.importFile(_fixture('sample.pdf'));
     final book = imported.book!;
+    await repository.createBookmark(bookId: book.id, pageNumber: 1);
+    const anchor = {
+      'page': 1,
+      'bounds': [0.1, 0.2, 0.4, 0.6],
+    };
     final annotation = await repository.createAnnotation(
       bookId: book.id,
       left: 0.1,
@@ -354,19 +444,76 @@ void main() {
       height: 0.4,
       note: '保留这条标记',
       pageNumber: 1,
+      anchor: anchor,
       imageBytes: Uint8List.fromList([7, 8, 9]),
     );
+    expect(annotation.anchor, anchor);
+    expect((await repository.listAnnotations(book.id)).single.anchor, anchor);
     final image = paths.resolveRelative(annotation.imagePath!);
 
     await repository.deleteBook(book.id, keepAnnotations: true);
     expect(await repository.listBooks(), isEmpty);
     expect(await image.exists(), isTrue);
+    expect(await repository.listBookmarks(book.id), isEmpty);
 
-    final all = await repository.listAllAnnotations();
+    final all = await repository.listAllAnnotations(query: book.title);
     expect(all, hasLength(1));
     expect(all.single.annotation.bookId, isNull);
     expect(all.single.bookTitle, book.title);
     expect(all.single.annotation.note, '保留这条标记');
+    expect(all.single.annotation.anchor, anchor);
+  });
+
+  test('full delete removes only the selected book’s marks and PNGs', () async {
+    final first = (await repository.importFile(_fixture('sample.pdf'))).book!;
+    final other = (await repository.importFile(_fixture('sample.epub'))).book!;
+    final images = <File>[];
+    for (final book in [first, other]) {
+      final mark = await repository.createAnnotation(
+        bookId: book.id,
+        left: 0.1,
+        top: 0.2,
+        width: 0.3,
+        height: 0.4,
+        note: book.title,
+        imageBytes: Uint8List.fromList([1, 2, 3]),
+      );
+      images.add(paths.resolveRelative(mark.imagePath!));
+    }
+    await repository.createBookmark(bookId: first.id, pageNumber: 1);
+    await repository.deleteBook(first.id);
+    expect(await images.first.exists(), isFalse);
+    expect(await images.last.exists(), isTrue);
+    expect(await repository.listBookmarks(first.id), isEmpty);
+    final remaining = await repository.listAllAnnotations();
+    expect(remaining.single.annotation.bookId, other.id);
+  });
+
+  test('a failed full delete rolls back both the mark and book', () async {
+    final book = (await repository.importFile(_fixture('sample.pdf'))).book!;
+    final mark = await repository.createAnnotation(
+      bookId: book.id,
+      left: 0,
+      top: 0,
+      width: 1,
+      height: 1,
+      note: '还原',
+      imageBytes: Uint8List.fromList([7, 8, 9]),
+    );
+    database!.raw.execute("""
+      CREATE TRIGGER reject_delete BEFORE DELETE ON books
+      BEGIN SELECT RAISE(ABORT, 'blocked'); END
+    """);
+    await expectLater(
+      repository.deleteBook(book.id),
+      throwsA(isA<SqliteException>()),
+    );
+    expect(await paths.resolveRelative(book.relativePath).exists(), isTrue);
+    expect(await paths.resolveRelative(mark.imagePath!).exists(), isTrue);
+    expect(
+      (await repository.listAllAnnotations()).single.annotation.id,
+      mark.id,
+    );
   });
 
   test('updates recent reading time without auto-changing status', () async {

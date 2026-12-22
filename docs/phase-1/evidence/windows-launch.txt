@@ -1,6 +1,2 @@
-timestamp=2026-11-03T23:29:11.0035629+08:00
-pid=39876
-hasExited=False
-titleLength=2
-titleCodePoints=22696,39029
-stoppedAfterCheck=true
+Phase 1 Windows 启动检查（脱敏摘要）
+检查时进程保持运行，窗口标题为“墨页”。检查结束后已停止测试进程。

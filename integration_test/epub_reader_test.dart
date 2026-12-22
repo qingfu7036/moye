@@ -1,7 +1,11 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+import 'package:image/image.dart' as img;
+import 'package:moye/features/reader/presentation/widgets/epub_image_block.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
@@ -118,10 +122,22 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('朗读'));
     await _pumpUntil(tester, find.byKey(const Key('tts-current-sentence')));
+    await tester.pumpAndSettle();
     expect(find.text('系统语音 · 逐句朗读'), findsOneWidget);
     await tester.tap(find.byTooltip('关闭朗读'));
     await tester.pumpAndSettle();
 
+    final toggle = find.byKey(const Key('current-bookmark-toggle'));
+    final indicator = find.byKey(const Key('epub-chapter-indicator'));
+    final location = tester.widget<Text>(indicator).data;
+    void expectCurrentBookmark(bool selected) {
+      expect(tester.widget<Text>(indicator).data, location);
+      final button = tester.widget<IconButton>(toggle);
+      expect(button.isSelected, selected);
+      expect(button.tooltip, selected ? '删除当前书签' : '添加当前书签');
+    }
+
+    expectCurrentBookmark(false);
     await tester.tap(find.byTooltip('更多阅读工具'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('书签'));
@@ -131,6 +147,69 @@ void main() {
     expect(find.textContaining('第 1 章'), findsWidgets);
     await tester.tap(find.byTooltip('关闭书签'));
     await tester.pumpAndSettle();
+    expectCurrentBookmark(true);
+    final current = (await services.library.listBookmarks(book.id)).single;
+    final sameChapter = await services.library.createBookmark(
+      bookId: book.id,
+      chapterIndex: current.chapterIndex,
+      blockIndex: current.blockIndex == 0 ? 1 : 0,
+      label: '同章其他段落',
+    );
+    final sameBlock = await services.library.createBookmark(
+      bookId: book.id,
+      chapterIndex: 1,
+      blockIndex: current.blockIndex,
+      label: '不同章相同段号',
+    );
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expectCurrentBookmark(false);
+    await _pumpUntil(tester, find.text('撤销'));
+    expect(
+      (await services.library.listBookmarks(book.id)).map((b) => b.id),
+      unorderedEquals([sameChapter.id, sameBlock.id]),
+    );
+
+    await tester.tap(find.byTooltip('更多阅读工具'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('书签'));
+    await tester.pumpAndSettle();
+    expect(find.text(current.label), findsNothing);
+    expect(find.text(sameChapter.label), findsOneWidget);
+    expect(find.text(sameBlock.label), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭书签'));
+    await tester.pumpAndSettle();
+    expectCurrentBookmark(false);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expectCurrentBookmark(true);
+    final bookmarks = await services.library.listBookmarks(book.id);
+    expect(bookmarks, hasLength(3));
+    expect(
+      bookmarks.map((b) => (b.chapterIndex, b.blockIndex)),
+      unorderedEquals([
+        (sameChapter.chapterIndex, sameChapter.blockIndex),
+        (sameBlock.chapterIndex, sameBlock.blockIndex),
+        (current.chapterIndex, current.blockIndex),
+      ]),
+    );
+
+    final here = bookmarks.singleWhere(
+      (b) =>
+          b.chapterIndex == current.chapterIndex &&
+          b.blockIndex == current.blockIndex,
+    );
+    final ribbon = find.byKey(ValueKey('bookmark-ribbon-${here.id}'));
+    await tester.tap(ribbon);
+    await tester.pumpAndSettle();
+    expectCurrentBookmark(false);
+    expect(ribbon, findsNothing);
+    await tester.tap(find.widgetWithText(SnackBarAction, '撤销'));
+    await tester.pumpAndSettle();
+    expectCurrentBookmark(true);
+    expect(ribbon, findsOneWidget);
 
     final paragraph = find.byWidgetPredicate(
       (widget) =>
@@ -232,9 +311,94 @@ void main() {
       () => services.library.getProgress(book.id),
     );
     expect(progress, isNotNull);
-    expect(progress!.anchorJson, isNotNull);
+    expect(progress!.percent, lessThan(1));
+    expect(progress.anchorJson, isNotNull);
     final anchor = jsonDecode(progress.anchorJson!) as Map;
     expect(anchor['chapter'], isA<num>());
     expect(anchor['cfi'], isA<String>());
   });
+
+  for (final picture in [false, true]) {
+    testWidgets(
+      'resumes halfway through a single long ${picture ? "image" : "paragraph"}',
+      (tester) async {
+        tester.view.physicalSize = const Size(1280, 900);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final temp = await Directory.systemTemp.createTemp('moye_long_epub_');
+        final services = _services(await AppPaths.forRoot(temp));
+        addTearDown(() async {
+          services.dispose();
+          if (await temp.exists()) await temp.delete(recursive: true);
+        });
+        final zip = Archive();
+        void add(String name, String text) =>
+            zip.addFile(ArchiveFile.bytes(name, utf8.encode(text)));
+        add('mimetype', 'application/epub+zip');
+        add(
+          'META-INF/container.xml',
+          '<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>',
+        );
+        add(
+          'book.opf',
+          '<package><manifest><item id="c" href="text.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>',
+        );
+        final longText = '单段阅读进度测试。' * 500;
+        final body = picture ? '<img src="long.png" />' : '<p>$longText</p>';
+        add('text.xhtml', '<html><body>$body</body></html>');
+        if (picture) {
+          zip.addFile(
+            ArchiveFile.bytes(
+              'long.png',
+              img.encodePng(img.Image(width: 64, height: 256)),
+            ),
+          );
+        }
+        final file = File(p.join(temp.path, 'long.epub'));
+        await file.writeAsBytes(ZipEncoder().encode(zip));
+        final book = (await services.library.importFile(file.path)).book!;
+        await services.library.saveEpubProgress(
+          book.id,
+          chapterIndex: 0,
+          blockIndex: 0,
+          cfi: '',
+          chapterCount: 1,
+          withinBlock: 0.42,
+          readingFraction: 0.42,
+        );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [appServicesProvider.overrideWithValue(services)],
+            child: const MoyeApp(),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final router = GoRouter.of(
+          tester.element(find.byKey(Key('book-card-${book.id}'))),
+        );
+        router.push<void>('/reader/epub/${book.id}');
+        final content = picture
+            ? find.byType(EpubImageBlock)
+            : find.byWidgetPredicate(
+                (w) =>
+                    w is SelectableText && (w.data ?? '').startsWith('单段阅读进度'),
+              );
+        await _pumpUntil(tester, content);
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        final box = tester.getRect(content);
+        expect(box.height, greaterThan(1500));
+        expect((56 - box.top) / box.height, closeTo(0.42, 0.025));
+        await tester.tap(find.byTooltip('返回书库'));
+        await tester.pumpAndSettle();
+        final saved = await services.library.getProgress(book.id);
+        expect(saved!.percent, closeTo(0.42, 0.025));
+        expect(
+          jsonDecode(saved.anchorJson!)['withinBlock'],
+          closeTo(0.42, 0.025),
+        );
+      },
+    );
+  }
 }

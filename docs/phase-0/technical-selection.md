@@ -42,7 +42,7 @@ Phase 0 **没有**把任何阅读逻辑写进一个 `ReaderPage`。四个验证�
 
 ### 已知限制
 
-- Windows 构建使用 native assets + 符号链接，官方要求 Developer Mode；本机靠管理员权限绕过。
+- Windows 构建使用 native assets + 符号链接，官方要求 Developer Mode。
 - `pdfrx 2.11.0` 的 Material 组件来自 `material_ui` 包，与 Flutter 自带 Material 类型并存；Phase 0 未使用它的自定义菜单类型，避免混用。
 - 跨页选择可以返回多个 `PdfPageTextRange`，但 Phase 0 原型只保存单页标注。
 - 旋转页、双页、混合文本/扫描页、加密 PDF 尚未覆盖。
@@ -140,13 +140,7 @@ Windows 实测：
 ```text
 TTS_INITIALIZED=true
 TTS_ERROR=null
-TTS_VOICES=6
-Microsoft David  en-US male
-Microsoft Mark   en-US male
-Microsoft Zira   en-US female
-Microsoft Huihui zh-CN female
-Microsoft Kangkang zh-CN male
-Microsoft Yaoyao zh-CN female
+[系统声音枚举成功，已省略具体配置]
 ```
 
 暂停/继续实测回调顺序：

@@ -391,17 +391,23 @@ class LibraryRepository {
     required int blockIndex,
     required String cfi,
     required int chapterCount,
+    double? readingFraction,
+    double withinBlock = 0,
+    bool reachedEnd = false,
   }) async {
     final safeChapter = chapterIndex < 0 ? 0 : chapterIndex;
     final safeBlock = blockIndex < 0 ? 0 : blockIndex;
-    final percent = chapterCount <= 0
-        ? 0.0
-        : ((safeChapter + 1) / chapterCount).clamp(0.0, 1.0).toDouble();
+    final fraction =
+        readingFraction ??
+        (chapterCount <= 0 ? 0.0 : (safeChapter + 1) / chapterCount);
+    final percent = fraction.isNaN ? 0.0 : fraction.clamp(0.0, 1.0);
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     final anchor = jsonEncode({
       'chapter': safeChapter,
       'block': safeBlock,
       'cfi': cfi,
+      'withinBlock': withinBlock.isNaN ? 0.0 : withinBlock.clamp(0.0, 1.0),
+      'reachedEnd': reachedEnd,
     });
     database.transaction(() {
       database.raw.execute(
@@ -474,6 +480,33 @@ class LibraryRepository {
 
   Future<void> deleteBookmark(String id) async {
     database.raw.execute('DELETE FROM bookmarks WHERE id = ?', [id]);
+  }
+
+  /// Undo restores the exact bookmark (including sort order and PDF offset).
+  /// A replacement at the same location takes precedence over an old undo.
+  Future<bool> restoreBookmark(Bookmark bookmark) async {
+    database.raw.execute(
+      '''INSERT INTO bookmarks
+         (id, book_id, page_number, chapter_index, block_index, page_offset,
+          label, created_at)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+         WHERE EXISTS (SELECT 1 FROM books WHERE id = ?2)
+           AND NOT EXISTS (
+             SELECT 1 FROM bookmarks WHERE book_id = ?2 AND page_number IS ?3
+               AND chapter_index IS ?4 AND block_index IS ?5
+           )''',
+      [
+        bookmark.id,
+        bookmark.bookId,
+        bookmark.pageNumber,
+        bookmark.chapterIndex,
+        bookmark.blockIndex,
+        bookmark.pageOffset,
+        bookmark.label,
+        bookmark.createdAt.toUtc().millisecondsSinceEpoch,
+      ],
+    );
+    return database.raw.updatedRows == 1;
   }
 
   Bookmark _bookmarkFromRow(Row row) => Bookmark(
@@ -555,18 +588,22 @@ class LibraryRepository {
   Future<List<AnnotationWithBook>> listAllAnnotations({
     String query = '',
   }) async {
+    const title =
+        "COALESCE(NULLIF(b.title, ''), NULLIF(a.book_title, ''), '已删除书籍')";
     final where = <String>['1 = 1'];
     final parameters = <Object?>[];
     final trimmed = query.trim();
     if (trimmed.isNotEmpty) {
       final pattern = '%${_escapeLike(trimmed)}%';
-      where.add("(a.note LIKE ? ESCAPE '!' OR a.quote LIKE ? ESCAPE '!')");
+      where.add(
+        "(a.note LIKE ? ESCAPE '!' OR a.quote LIKE ? ESCAPE '!' OR $title LIKE ? ESCAPE '!')",
+      );
       parameters
+        ..add(pattern)
         ..add(pattern)
         ..add(pattern);
     }
-    final rows = database.raw.select('''SELECT a.*,
-                COALESCE(NULLIF(a.book_title, ''), b.title, '已删除书籍') AS book_title
+    final rows = database.raw.select('''SELECT a.*, $title AS display_title
          FROM annotations a
          LEFT JOIN books b ON b.id = a.book_id
          WHERE ${where.join(' AND ')}
@@ -575,7 +612,7 @@ class LibraryRepository {
       for (final row in rows)
         AnnotationWithBook(
           annotation: _annotationFromRow(row),
-          bookTitle: row['book_title'] as String? ?? '',
+          bookTitle: row['display_title'] as String,
         ),
     ];
   }
@@ -591,6 +628,7 @@ class LibraryRepository {
     int? pageNumber,
     int? chapterIndex,
     int? blockIndex,
+    Map<String, dynamic>? anchor,
     String color = 'yellow',
     Uint8List? imageBytes,
   }) async {
@@ -604,6 +642,13 @@ class LibraryRepository {
       throw StateError('书籍不存在');
     }
     final bookTitle = bookRows.first['title'] as String;
+    final rect = jsonEncode({
+      'left': left.clamp(0.0, 1.0),
+      'top': top.clamp(0.0, 1.0),
+      'width': width.clamp(0.0, 1.0),
+      'height': height.clamp(0.0, 1.0),
+      'anchor': ?anchor,
+    });
     String? imagePath;
     if (imageBytes != null && imageBytes.isNotEmpty) {
       final directory = Directory(
@@ -614,12 +659,6 @@ class LibraryRepository {
       await file.writeAsBytes(imageBytes, flush: true);
       imagePath = 'attachments/annotations/$id.png';
     }
-    final rect = jsonEncode({
-      'left': left.clamp(0.0, 1.0),
-      'top': top.clamp(0.0, 1.0),
-      'width': width.clamp(0.0, 1.0),
-      'height': height.clamp(0.0, 1.0),
-    });
     try {
       database.transaction(() {
         database.raw.execute(
@@ -659,6 +698,7 @@ class LibraryRepository {
       pageNumber: pageNumber,
       chapterIndex: chapterIndex,
       blockIndex: blockIndex,
+      anchor: anchor,
       left: left.clamp(0.0, 1.0),
       top: top.clamp(0.0, 1.0),
       width: width.clamp(0.0, 1.0),
@@ -688,12 +728,14 @@ class LibraryRepository {
 
   RegionAnnotation _annotationFromRow(Row row) {
     final rect = jsonDecode(row['rect_json'] as String) as Map<String, dynamic>;
+    final anchor = rect['anchor'];
     return RegionAnnotation(
       id: row['id'] as String,
       bookId: row['book_id'] as String?,
       pageNumber: row['page_number'] as int?,
       chapterIndex: row['chapter_index'] as int?,
       blockIndex: row['block_index'] as int?,
+      anchor: anchor is Map<String, dynamic> ? anchor : null,
       left: (rect['left'] as num?)?.toDouble() ?? 0,
       top: (rect['top'] as num?)?.toDouble() ?? 0,
       width: (rect['width'] as num?)?.toDouble() ?? 0,
@@ -770,13 +812,7 @@ class LibraryRepository {
     if (rows.isEmpty) return;
     final relativePath = rows.first['relative_path'] as String;
     final coverPath = rows.first['cover_path'] as String?;
-    final annotationImages = database.raw
-        .select(
-          'SELECT image_path FROM annotations WHERE book_id = ? AND image_path IS NOT NULL',
-          [bookId],
-        )
-        .map((row) => row['image_path'] as String)
-        .toList();
+    final annotationImages = <String>[];
     final quarantined = await files.quarantine(relativePath, bookId);
     try {
       database.transaction(() {
@@ -791,6 +827,19 @@ class LibraryRepository {
                WHERE book_id = ?''',
             [bookId, bookId],
           );
+        } else {
+          // Since v5 the FK keeps orphaned marks. Full deletion must remove
+          // these rows before the book, in the same transaction.
+          final images = database.raw.select(
+            'SELECT image_path FROM annotations WHERE book_id = ? AND image_path IS NOT NULL',
+            [bookId],
+          );
+          annotationImages.addAll(
+            images.map((row) => row['image_path'] as String),
+          );
+          database.raw.execute('DELETE FROM annotations WHERE book_id = ?', [
+            bookId,
+          ]);
         }
         database.raw.execute('DELETE FROM books WHERE id = ?', [bookId]);
       });

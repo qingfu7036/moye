@@ -38,3 +38,22 @@ __pycache__/
 
 # Local Windows distribution folder
 /dist/
+
+# Local reader data and private development settings
+*.moye
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+.env
+.env.*
+*.jks
+*.keystore
+/android/key.properties
+/backups/
+/books/
+/covers/
+/attachments/
+/database/

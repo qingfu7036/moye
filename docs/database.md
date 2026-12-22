@@ -33,7 +33,7 @@ hooks:
 
 `AppPaths` 只保存**相对于应用私有根目录**的路径，绝不把绝对路径写入数据库。这样 Windows 与 Android 的备份恢复不需要做路径重写。
 
-Windows 实测根目录：
+Windows 应用数据目录：
 
 ```text
 %APPDATA%\app.moye\moye\
@@ -242,7 +242,7 @@ Windows 真实 UI 集成测试还验证了导入 → 卡片 → 详情 → 删�
 
 - 尚无 FTS5 索引；当前搜索是 `LIKE`，对 100 本书规模足够，规模上来后需评估 FTS5。
 - 区域标记已实现；独立笔记、书签和附件管理仍属于后续阶段。
-- Android APK 已构建并检查 `libsqlite3.so` 符号，但当前主机无真机/可用模拟器，**Android 运行期数据库打开尚未验证**。
-- Windows 首次从零构建时 `package:sqlite3` 可能需要下载其原生 DLL；本机已缓存。发布流水线应固定缓存或改为自编译 SQLite。
+- Android APK 已构建并检查 `libsqlite3.so` 符号，但**Android 运行期数据库打开尚未验证**。
+- Windows 首次从零构建时 `package:sqlite3` 可能需要下载其原生 DLL。发布流水线应固定缓存或改为自编译 SQLite。
 - 元数据解析对 EPUB/DOCX 使用 `readAsBytes()` + `ZipDecoder`，大文件有内存峰值；导入没有显式大小上限，这些是 Phase 2 前需要补的边界测试。
 - 启动恢复只处理 trash 中的文件；`books/` 中无数据库记录的孤儿文件尚未自动清理。

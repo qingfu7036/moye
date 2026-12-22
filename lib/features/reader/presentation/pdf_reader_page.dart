@@ -15,7 +15,9 @@ import '../../../core/models/book.dart';
 import '../../../core/models/bookmark.dart';
 import '../../../core/tts/tts_service.dart';
 import '../../library/data/library_repository.dart';
+import 'pdf_region_anchor.dart';
 import 'widgets/bookmarks_sheet.dart';
+import 'widgets/reader_bookmarks.dart';
 import 'widgets/region_mark_layer.dart';
 import 'widgets/tts_sheet.dart';
 
@@ -31,14 +33,15 @@ class _PdfOutlineEntry {
   final int depth;
 }
 
-/// First Phase 2 slice: a real PDF reader with page-position persistence.
-///
-/// EPUB/DOCX renderers are intentionally not faked here; the library only
-/// offers the reader entry for formats the current engine can open.
 class PdfReaderPage extends ConsumerStatefulWidget {
-  const PdfReaderPage({super.key, required this.bookId});
+  const PdfReaderPage({
+    super.key,
+    required this.bookId,
+    this.initialAnnotation,
+  });
 
   final String bookId;
+  final RegionAnnotation? initialAnnotation;
 
   @override
   ConsumerState<PdfReaderPage> createState() => _PdfReaderPageState();
@@ -60,8 +63,10 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   Timer? _speechSaveDebounce;
   bool _ttsUsed = false;
   bool _progressSaveErrorShown = false;
-  List<RegionAnnotation> _annotations = const [];
+  final _marksByPage =
+      <int, List<({RegionAnnotation annotation, PdfPageRegion part})>>{};
   bool _marking = false;
+  bool _capturing = false;
   bool _searchOpen = false;
   bool _restoringPosition = true;
   double _pageOffset = 0;
@@ -98,11 +103,10 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   }
 
   Future<void> _restoreReaderPosition() async {
-    if (!_controller.isReady) {
-      _restoringPosition = false;
-      return;
-    }
     try {
+      if (!_controller.isReady || _totalPages == 0) return;
+      // pdfrx may report intermediate pages while the scale changes.
+      final page = _page.clamp(1, _totalPages);
       if (_zoom.isFinite && _zoom > 0) {
         await _controller.setZoom(
           _controller.viewSize.center(Offset.zero),
@@ -112,11 +116,28 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
       } else {
         _zoom = _controller.currentZoom;
       }
-    } catch (_) {
+      if (!mounted || !_controller.isReady) return;
+      final annotation = widget.initialAnnotation;
+      if (annotation != null && annotation.bookId == widget.bookId) {
+        final part = PdfRegionAnchor.decode(annotation.anchor)?.parts.first;
+        if (part != null && page == part.page) {
+          final target = part.inPage(_controller.layout.pageLayouts[page - 1]);
+          final halfView = _controller.visibleRect.size.center(Offset.zero);
+          await _controller.goToPosition(
+            documentOffset: target.center - halfView,
+          );
+        } else {
+          // Legacy marks only have a page number and a viewport screenshot.
+          await _controller.goToPage(pageNumber: page, duration: Duration.zero);
+        }
+      } else if (_pageOffset > 0 || page != _controller.pageNumber) {
+        await _positionAtOffset(page, _pageOffset);
+      }
+    } catch (error) {
+      if (mounted) _message('恢复阅读位置失败：$error');
+    } finally {
       _restoringPosition = false;
-      return;
     }
-    await _restorePageOffset();
   }
 
   Future<void> _applyZoom(double zoom) async {
@@ -213,33 +234,20 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
     );
   }
 
-  Future<void> _restorePageOffset() async {
-    if (!mounted || !_controller.isReady) {
-      _restoringPosition = false;
-      return;
-    }
-    try {
-      final offset = _pageOffset.clamp(0.0, 1.0).toDouble();
-      if (offset > 0.001) {
-        final layouts = _controller.layout.pageLayouts;
-        if (_page >= 1 && _page <= layouts.length) {
-          await _controller.goToPage(
-            pageNumber: _page,
-            duration: Duration.zero,
-          );
-          final pageRect = layouts[_page - 1];
-          await _controller.goToPosition(
-            documentOffset: Offset(
-              pageRect.left,
-              pageRect.top + pageRect.height * offset,
-            ),
-            duration: Duration.zero,
-          );
-        }
-      }
-    } finally {
-      _restoringPosition = false;
-    }
+  Future<void> _positionAtOffset(int page, double offset) async {
+    await _controller.goToPage(
+      pageNumber: page,
+      anchor: PdfPageAnchor.center,
+      duration: Duration.zero,
+    );
+    if (!mounted || !_controller.isReady) return;
+    final pageRect = _controller.layout.pageLayouts[page - 1];
+    await _controller.goToPosition(
+      documentOffset: Offset(
+        pageRect.left,
+        pageRect.top + pageRect.height * offset.clamp(0.0, 1.0),
+      ),
+    );
   }
 
   void _onSearchChanged() {
@@ -288,7 +296,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
         throw StateError('这本书已不在书库中');
       }
       if (book.format != BookFormat.pdf) {
-        throw StateError('当前阅读器只支持 PDF；EPUB/DOCX 将在后续阶段接入');
+        throw StateError('当前阅读器只支持 PDF');
       }
       final progress = await _repository.getProgress(book.id);
       final settings = await _repository.getReaderSettings();
@@ -305,13 +313,18 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
       await pdfrxFlutterInitialize();
       await _repository.markOpened(book.id);
       if (!mounted) return;
+      final initial = widget.initialAnnotation;
+      final targetPage = initial?.bookId == book.id
+          ? initial?.pageNumber
+          : null;
       setState(() {
         _book = book;
         _file = file;
-        _page = progress?.pageNumber ?? 1;
-        _pageOffset = progress?.pageOffset ?? 0;
+        _page = targetPage ?? progress?.pageNumber ?? 1;
+        _pageOffset = targetPage == null ? progress?.pageOffset ?? 0 : 0;
         _zoom = double.tryParse(settings['reader.pdf.zoom'] ?? '') ?? 0;
-        _annotations = annotations;
+        _marksByPage.clear();
+        annotations.forEach(_indexAnnotation);
       });
     } catch (error) {
       if (!mounted) return;
@@ -407,7 +420,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   void _jumpBookmark(Bookmark bookmark) {
     final page = bookmark.pageNumber;
     if (page == null) return;
-    unawaited(_goToPage(page));
+    unawaited(_goToPage(page, pageOffset: bookmark.pageOffset));
   }
 
   Future<void> _showBookmarks() async {
@@ -418,6 +431,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
       onAddCurrent: _addBookmark,
       onJump: _jumpBookmark,
     );
+    if (mounted) ref.invalidate(readerBookmarks(widget.bookId));
   }
 
   void _onPageChanged(int? page) {
@@ -567,11 +581,15 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
     );
   }
 
-  Future<void> _goToPage(int pageNumber) async {
-    if (_totalPages <= 0) return;
+  Future<void> _goToPage(int pageNumber, {double? pageOffset}) async {
+    if (_totalPages <= 0 || !_controller.isReady) return;
     final target = pageNumber.clamp(1, _totalPages);
     try {
-      await _controller.goToPage(pageNumber: target);
+      if (pageOffset != null) {
+        await _positionAtOffset(target, pageOffset);
+      } else {
+        await _controller.goToPage(pageNumber: target);
+      }
     } catch (error) {
       if (mounted) _message('跳转失败：$error');
       return;
@@ -690,10 +708,108 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
     );
   }
 
+  void _indexAnnotation(RegionAnnotation annotation) {
+    final anchor = PdfRegionAnchor.decode(annotation.anchor);
+    if (anchor == null || anchor.parts.first.page != annotation.pageNumber) {
+      return;
+    }
+    for (final part in anchor.parts) {
+      (_marksByPage[part.page] ??= []).add((
+        annotation: annotation,
+        part: part,
+      ));
+    }
+  }
+
+  List<Widget> _buildPageMarkers(
+    BuildContext context,
+    Rect pageRect,
+    PdfPage page,
+  ) {
+    // Keep all existing marks out of new screenshots.
+    if (_marking) return const [];
+    final marks = _marksByPage[page.pageNumber] ?? const [];
+    final bookmark = ref
+        .read(readerBookmarks(widget.bookId))
+        .value?[(page.pageNumber, null, null)];
+    final localPage = Offset.zero & pageRect.size;
+    void remove() {
+      if (bookmark != null) unawaited(removeReaderBookmark(ref, bookmark));
+    }
+
+    return [
+      if (bookmark != null && pageRect.shortestSide >= 28)
+        Positioned(
+          top: (bookmark.pageOffset * pageRect.height).clamp(
+            0.0,
+            pageRect.height - 26,
+          ),
+          right: 0,
+          width: 26,
+          height: 26,
+          child: PdfOverlayInteractionRegion(
+            onTap: (_) {
+              remove();
+              return true;
+            },
+            child: BookmarkRibbon(bookmark: bookmark, onRemove: remove),
+          ),
+        ),
+      for (final mark in marks)
+        _buildMarker(
+          mark.annotation,
+          mark.part.inPage(localPage),
+          primary: mark.annotation.pageNumber == page.pageNumber,
+        ),
+    ];
+  }
+
+  Widget _buildMarker(
+    RegionAnnotation annotation,
+    Rect rect, {
+    required bool primary,
+  }) {
+    void showNote() => unawaited(_showAnnotation(annotation));
+    // Let pdfrx classify taps. Dragging or zooming over a note still works.
+    return Positioned.fromRect(
+      rect: rect,
+      child: PdfOverlayInteractionRegion(
+        onTap: (_) {
+          showNote();
+          return true;
+        },
+        child: Stack(
+          children: [
+            RegionMarker(
+              annotation: annotation,
+              rect: Offset.zero & rect.size,
+              primary: primary,
+              onTap: showNote,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   Future<void> _onRegionSelected(Rect normalized) async {
-    setState(() => _marking = false);
+    if (_capturing || !_controller.isReady || _totalPages <= 0) return;
+    final anchor = PdfRegionAnchor.fromSelection(
+      selection: normalized,
+      viewport: _controller.visibleRect,
+      pages: _controller.layout.pageLayouts,
+    );
+    if (anchor == null) {
+      _message('请在 PDF 页面内框选区域');
+      return;
+    }
+    _capturing = true;
     final bytes = await captureRegion(_captureKey, normalized);
     if (!mounted) return;
+    setState(() {
+      _capturing = false;
+      _marking = false;
+    });
     final note = await showAnnotationNoteDialog(context, imageBytes: bytes);
     if (note == null || !mounted) return;
     try {
@@ -704,11 +820,12 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
         width: normalized.width,
         height: normalized.height,
         note: note,
-        pageNumber: _page,
+        pageNumber: anchor.parts.first.page,
+        anchor: anchor.toJson(),
         imageBytes: bytes,
       );
       if (!mounted) return;
-      setState(() => _annotations = [annotation, ..._annotations]);
+      setState(() => _indexAnnotation(annotation));
       _message('已保存区域标记');
     } catch (error) {
       if (mounted) _message('保存标记失败：$error');
@@ -769,6 +886,8 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final book = _book;
+    // Repaint page overlays when a bookmark is added, removed or restored.
+    ref.watch(readerBookmarks(widget.bookId));
     return Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
@@ -800,6 +919,12 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
                 ],
               ),
         actions: [
+          CurrentBookmarkButton(
+            bookId: widget.bookId,
+            enabled: _totalPages > 0 && !_marking && !_capturing,
+            position: (_page, null, null),
+            onAdd: _addBookmark,
+          ),
           IconButton(
             tooltip: '搜索',
             onPressed: _totalPages > 0 ? _toggleSearch : null,
@@ -876,7 +1001,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
         bottom: _searchOpen ? _buildSearchBar(theme) : null,
       ),
       body: _buildBody(theme),
-      floatingActionButton: _file == null
+      floatingActionButton: _file == null || _totalPages == 0
           ? null
           : FloatingActionButton.small(
               tooltip: _marking ? '取消框选' : '标记区域',
@@ -927,9 +1052,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
     return RegionMarkLayer(
       boundaryKey: _captureKey,
       marking: _marking,
-      annotations: _annotations
-          .where((annotation) => annotation.pageNumber == _page)
-          .toList(),
+      annotations: const [],
       onSelected: _onRegionSelected,
       onAnnotationTap: _showAnnotation,
       onCancel: () => setState(() => _marking = false),
@@ -947,6 +1070,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
           horizontalCacheExtent: 0.5,
           verticalCacheExtent: 0.5,
           pagePaintCallbacks: [_searcher.pageTextMatchPaintCallback],
+          pageOverlaysBuilder: _buildPageMarkers,
           textSelectionParams: const PdfTextSelectionParams(enabled: false),
           onPageChanged: _onPageChanged,
           onViewerReady: (document, controller) {

@@ -11,6 +11,7 @@ class RegionAnnotation {
     this.pageNumber,
     this.chapterIndex,
     this.blockIndex,
+    this.anchor,
     this.quote = '',
     this.imagePath,
     this.color = 'yellow',
@@ -21,6 +22,9 @@ class RegionAnnotation {
   final int? pageNumber;
   final int? chapterIndex;
   final int? blockIndex;
+
+  /// Reader-specific content coordinates. Older marks have only a viewport rect.
+  final Map<String, dynamic>? anchor;
 
   /// Normalized rectangle (0..1) relative to the visible reader content.
   final double left;

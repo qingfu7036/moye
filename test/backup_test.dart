@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:moye/core/backup/backup_service.dart';
 import 'package:moye/core/database/library_database.dart';
@@ -48,6 +49,20 @@ void main() {
     if (await temp.exists()) await temp.delete(recursive: true);
   });
 
+  Future<void> restartAndApply() async {
+    database.close();
+    try {
+      expect(await BackupService.applyPendingRestore(paths), isNotNull);
+    } finally {
+      database = LibraryDatabase.open(paths.databaseFile);
+      repository = LibraryRepository(
+        database: database,
+        paths: paths,
+        files: BookFileStore(paths),
+      );
+    }
+  }
+
   test('exports a .moye package and restores it after restart', () async {
     final service = BackupService(paths: paths, database: database);
     final exportFile = File(p.join(temp.path, 'exports', 'library.moye'));
@@ -93,6 +108,111 @@ void main() {
       isTrue,
     );
   });
+
+  test('a full deletion leaves a restorable empty library', () async {
+    await repository.deleteBook(bookId);
+    final service = BackupService(paths: paths, database: database);
+    final file = File(p.join(temp.path, 'empty.moye'));
+    await service.exportTo(file);
+    final preview = await service.prepareRestore(file);
+    expect(preview.manifest.bookCount, 0);
+    await restartAndApply();
+    expect(await repository.listAllAnnotations(), isEmpty);
+    expect(await repository.listBooks(), isEmpty);
+  });
+
+  test('export repairs only the snapshot of a legacy detached mark', () async {
+    final mark = (await repository.listAnnotations(bookId)).single;
+    await repository.deleteBook(bookId, keepAnnotations: true);
+    // Reproduce the old dangling path without changing the actual record.
+    await paths
+        .resolveRelative(mark.imagePath!)
+        .rename(p.join(temp.path, 'saved.png'));
+    final service = BackupService(paths: paths, database: database);
+    final file = File(p.join(temp.path, 'snapshot.moye'));
+    await service.exportTo(file);
+    final active = (await repository.listAllAnnotations()).single.annotation;
+    expect(active.imagePath, mark.imagePath);
+    final preview = await service.prepareRestore(file);
+    expect(preview.manifest.appVersion, moyeAppVersion);
+    await restartAndApply();
+    final restored = (await repository.listAllAnnotations()).single.annotation;
+    expect(restored.id, mark.id);
+    expect(restored.note, mark.note);
+    expect(restored.imagePath, isNull);
+  });
+
+  test(
+    'old incomplete export keeps detached notes and surviving PNGs',
+    () async {
+      final old = (await repository.listAnnotations(bookId)).single;
+      final intact = await repository.createAnnotation(
+        bookId: bookId,
+        left: 0,
+        top: 0,
+        width: 0.5,
+        height: 0.5,
+        note: '保留截图',
+        imageBytes: Uint8List.fromList([4, 3, 2, 1]),
+      );
+      await repository.deleteBook(bookId, keepAnnotations: true);
+      final service = BackupService(paths: paths, database: database);
+      final file = File(p.join(temp.path, 'legacy.moye'));
+      await service.exportTo(file);
+      await _omitImage(file, old.imagePath!);
+      final original = await file.readAsBytes();
+      await service.prepareRestore(file);
+      expect(await file.readAsBytes(), original);
+      expect(await paths.resolveRelative(old.imagePath!).exists(), isTrue);
+      await restartAndApply();
+      final restored = await repository.listAllAnnotations();
+      expect(restored, hasLength(2));
+      final note = restored.firstWhere((item) => item.annotation.id == old.id);
+      expect(note.annotation.imagePath, isNull);
+      expect(note.annotation.note, old.note);
+      expect(note.bookTitle, 'sample');
+      final kept = restored.firstWhere(
+        (item) => item.annotation.id == intact.id,
+      );
+      expect(kept.annotation.imagePath, intact.imagePath);
+      expect(await paths.resolveRelative(intact.imagePath!).readAsBytes(), [
+        4,
+        3,
+        2,
+        1,
+      ]);
+    },
+  );
+
+  for (final scenario in [
+    'listed PNG',
+    'unlisted PNG',
+    'live book',
+    'new package',
+  ]) {
+    test('rejects inconsistent screenshot data for $scenario', () async {
+      final mark = (await repository.listAnnotations(bookId)).single;
+      if (scenario != 'live book') {
+        await repository.deleteBook(bookId, keepAnnotations: true);
+      }
+      final service = BackupService(paths: paths, database: database);
+      final file = File(p.join(temp.path, 'missing.moye'));
+      await service.exportTo(file);
+      await _omitImage(
+        file,
+        mark.imagePath!,
+        version: scenario == 'new package' ? moyeAppVersion : '1.4.0+8',
+        keepListed: scenario == 'listed PNG',
+        keepInZip: scenario == 'unlisted PNG',
+      );
+      await expectLater(
+        service.prepareRestore(file),
+        throwsA(isA<BackupException>()),
+      );
+      expect(BackupService.hasPendingRestore(paths), isFalse);
+      expect(await paths.resolveRelative(mark.imagePath!).exists(), isTrue);
+    });
+  }
 
   test('rolls back a restore interrupted during the directory swap', () async {
     final service = BackupService(paths: paths, database: database);
@@ -146,4 +266,33 @@ void main() {
       expect((await repository.listBooks()).length, 1);
     },
   );
+}
+
+// Rebuild a real test package, leaving the SQLite bytes and their digest intact.
+Future<void> _omitImage(
+  File file,
+  String imagePath, {
+  String version = '1.4.0+8',
+  bool keepListed = false,
+  bool keepInZip = false,
+}) async {
+  final source = ZipDecoder().decodeBytes(await file.readAsBytes());
+  final manifest = jsonDecode(
+    utf8.decode(source.findFile('manifest.json')!.readBytes()!),
+  ) as Map<String, dynamic>;
+  manifest['appVersion'] = version;
+  if (!keepListed) {
+    (manifest['files'] as List).removeWhere(
+      (entry) => entry['path'] == imagePath,
+    );
+  }
+  final rebuilt = Archive();
+  for (final entry in source.files) {
+    if (entry.isDirectory || (!keepInZip && entry.name == imagePath)) continue;
+    final bytes = entry.name == 'manifest.json'
+        ? utf8.encode(jsonEncode(manifest))
+        : entry.readBytes()!;
+    rebuilt.addFile(ArchiveFile.bytes(entry.name, bytes));
+  }
+  await file.writeAsBytes(ZipEncoder().encode(rebuilt), flush: true);
 }

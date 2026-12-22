@@ -1,10 +1,16 @@
 # 墨页 MOYE
 
-Windows + Android 的本地优先数字阅读与个人知识管理软件。
+墨页是一款本地阅读器。书籍、阅读进度、书签和截图都保存在设备上，无需登录。
 
-当前仓库已具备 **Phase 1 书库、Phase 2 PDF/EPUB 阅读**，并完成 `.moye` 备份/恢复、系统 TTS、书签与跨书知识仓库的最小 V1 收尾。Windows 端已完成真实 UI 验收；Android APK 已构建，但真机运行验收尚未完成。本文不把“APK 构建成功”写成“Android 端验收通过”。
+**[下载 Windows x64 版 1.4.3](../../releases/tag/v1.4.3)** · [使用指南](使用指南.md) · [更新记录](CHANGELOG.md)
 
-第一次使用请直接看 **[使用指南](使用指南.md)**：包含 Windows/Android 安装、导入、PDF/EPUB 阅读、朗读、书签、备份恢复和更新方式。
+完整解压后双击 `moye.exe`。把 PDF、EPUB 拖入窗口即可导入，支持多选和按内容去重。阅读时也能拖入新书，当前页面会保留。
+
+- **书签**　点击阅读页的橙色书签即可删除，误删后可在提示条中撤销。
+- **截图标记**　PDF 标记跟随页面缩放，EPUB 正文标记随字号重排。打开标记详情可回到原文。
+- **数据管理**　删除书籍时可选择保留标记和截图。建议定期在设置中导出 `.moye` 备份。
+
+本次更新提供 Windows x64 便携版和完整项目源码。Android 部分沿用此前的构建记录，尚未完成真机验收。
 
 ## 当前状态
 
@@ -12,7 +18,7 @@ Windows + Android 的本地优先数字阅读与个人知识管理软件。
 |---|---|---|
 | Flutter 构建 | 已通过 | 已通过（必须使用 ASCII 构建路径） |
 | 本地 SQLite | 已通过真实导入/重开/删除 | APK 已包含 `libsqlite3.so`，运行未验证 |
-| 真实文件导入 | 已通过真实 PDF UI 集成测试 | 代码已接入 SAF 流式读取，运行未验证 |
+| 真实文件导入 | 支持拖放与按钮导入，均已通过集成测试 | 代码已接入 SAF 流式读取，运行未验证 |
 | 书库列表/搜索/筛选/排序 | 已通过 | 构建通过，运行未验证 |
 | PDF 阅读 / 页码恢复 | 已通过真实 UI 集成测试 | 构建通过，运行未验证 |
 | EPUB 阅读 / 目录 / 章节位置 / 字体背景 | 已通过真实 UI 集成测试（自建解析器，CSS 有限） | 构建通过，运行未验证 |
@@ -25,7 +31,7 @@ Windows + Android 的本地优先数字阅读与个人知识管理软件。
 | 书籍详情/状态/删除 | 已通过 | 构建通过，运行未验证 |
 | 手机布局 | 390×844 Widget 测试通过 | 构建通过，运行未验证 |
 
-> **Android 运行阻塞**：当前主机没有 Android 真机；模拟器所需硬件虚拟化未启用，ADB server 在本机启动会挂起。详见 [Phase 1 报告](docs/phase-1/PHASE_1_REPORT.md) 与 [Phase 0 环境报告](docs/phase-0/environment.md)。
+> **Android 验证范围**　过往版本验证了 APK 构建。本次 Windows 更新未发布新 APK。
 
 ## 已实现（Phase 1）
 
@@ -83,9 +89,8 @@ flutter build windows --release
 ### Android
 
 ```bash
-# 必须使用纯 ASCII 路径，例如 C:\dev\moye
-git clone https://github.com/qingfu7036/moye.git /c/dev/moye
-cd /c/dev/moye
+# 按上面的步骤克隆仓库，进入只含 ASCII 字符的项目路径
+cd moye
 flutter pub get
 flutter build apk --debug
 
@@ -109,7 +114,7 @@ Android 首次构建在验证机上约 13–14 分钟，主要耗时在 Gradle/M
 
 Android 的 `abiFilters` 固定为 `arm64-v8a`、`armeabi-v7a`、`x86_64`；APK 内三套 ABI 都有 `libflutter.so` 与 `libsqlite3.so`。`zipalign -c -P 16` 已通过，64 位库 LOAD 对齐为 `0x4000`。
 
-`package:sqlite3` 3.8 默认从 GitHub 下载预编译 Android `.so`。本机到 GitHub 超时，因此 Android 使用 Maven Central 的 `eu.simonbinder:sqlite3-native-library:3.50.4` AAR 提供 `libsqlite3.so`；`pubspec.yaml` 的 hook 仅在 Android 使用 `source: system`，Windows 仍使用包默认原生资产。
+`package:sqlite3` 3.8 默认从 GitHub 下载预编译 Android `.so`。本项目的 Android 构建使用 Maven Central 的 `eu.simonbinder:sqlite3-native-library:3.50.4` AAR 提供 `libsqlite3.so`；`pubspec.yaml` 的 hook 仅在 Android 使用 `source: system`，Windows 仍使用包默认原生资产。
 
 这不是运行时降级：APK 内确实包含 `arm64-v8a`、`armeabi-v7a`、`x86_64` 三套 `libsqlite3.so`。但 Android 运行期数据库打开**尚未在真机/模拟器验证**。
 
@@ -175,12 +180,14 @@ powershell -ExecutionPolicy Bypass -File scripts\create_windows_shortcut.ps1
 
 Debug APK 是通用包，包含三套 ABI；Release APK 是当前更小的安装包。两者都不代表最终渠道包体积。
 
-## 状态与下一步
+## Windows 自动化测试
 
-- Phase 0：可执行部分已完成，报告已归档。
-- Phase 1：Windows 可执行验收通过；Android 构建通过、运行待验证。**等待用户真机验收后再确认关闭。**
-- 进入 Phase 2 前，建议先完成 Android 真机上的启动、导入、重开、删除；若无法完成，需由用户明确接受“仅构建验证”的风险。
-- Phase 2 的第一切片应是“打开已导入 PDF → 渲染 → 恢复位置 → 关闭重开仍恢复”，不要同时混入标注或 TTS。
+```powershell
+flutter test
+flutter test -d windows integration_test/book_drop_test.dart
+```
+
+拖放测试使用独立临时书库，验证多文件导入、重复文件处理、保留原件以及在阅读时导入。测试通过平台消息模拟拖入、移出和放下。
 
 ## 许可
 

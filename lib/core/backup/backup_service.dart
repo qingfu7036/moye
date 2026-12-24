@@ -12,7 +12,7 @@ import '../storage/app_paths.dart';
 
 const moyeBackupFormat = 'moye-backup';
 const moyeBackupVersion = 1;
-const moyeAppVersion = '1.4.3+11';
+const moyeAppVersion = '1.4.5+13';
 
 class BackupException implements Exception {
   const BackupException(this.message, [this.cause]);

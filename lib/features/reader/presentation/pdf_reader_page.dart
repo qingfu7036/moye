@@ -18,6 +18,7 @@ import '../../library/data/library_repository.dart';
 import 'pdf_region_anchor.dart';
 import 'widgets/bookmarks_sheet.dart';
 import 'widgets/reader_bookmarks.dart';
+import 'widgets/reader_immersion.dart';
 import 'widgets/region_mark_layer.dart';
 import 'widgets/tts_sheet.dart';
 
@@ -50,6 +51,7 @@ class PdfReaderPage extends ConsumerStatefulWidget {
 enum _PdfReaderAction { tts, bookmarks, settings }
 
 class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
+  final _immersion = ReaderImmersion();
   final PdfViewerController _controller = PdfViewerController();
   final GlobalKey _captureKey = GlobalKey();
   late final LibraryRepository _repository;
@@ -79,11 +81,71 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   @override
   void initState() {
     super.initState();
+    _immersion.addListener(_onImmersionChanged);
     _repository = ref.read(libraryRepositoryProvider);
     _searcher = PdfTextSearcher(_controller)..addListener(_onSearchChanged);
     _tts = TtsService()..addListener(_onTtsChanged);
     _controller.addListener(_onViewControllerChanged);
     _load();
+  }
+
+  void _onImmersionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  // pdfrx resolves pan, pinch, double tap, long press, and overlay gestures
+  // before invoking this callback. Never put a competing detector over it.
+  bool _onReaderTap(
+    BuildContext context,
+    PdfViewerController controller,
+    PdfViewerGeneralTapHandlerDetails details,
+  ) {
+    if (!mounted ||
+        !controller.isReady ||
+        _restoringPosition ||
+        _marking ||
+        _capturing ||
+        _searchOpen ||
+        details.type != PdfViewerGeneralTapType.tap ||
+        details.tapOn == PdfViewerPart.selectedText ||
+        controller.textSelectionDelegate.hasSelectedText ||
+        ModalRoute.of(context)?.isCurrent != true) {
+      return false;
+    }
+    final page = controller.getPdfPageHitTestResult(
+      details.documentPosition,
+      useDocumentLayoutCoordinates: true,
+    );
+    if (page == null) return false;
+    _immersion.toggle();
+    return true;
+  }
+
+  // Let the viewer consume links below the bookmark and note overlays.
+  // External URLs stay in the document and never launch another app.
+  late final _androidLinks = PdfLinkHandlerParams(
+    laidOverPageOverlays: false,
+    linkColor: Colors.transparent,
+    onLinkTap: (link) {
+      final destination = link.dest;
+      if (destination != null &&
+          _controller.isReady &&
+          !_marking &&
+          !_capturing) {
+        unawaited(_controller.goToDest(destination));
+      }
+    },
+  );
+
+  void _onBack(bool didPop, Object? result) {
+    if (didPop || !mounted || _capturing) return;
+    if (_marking) {
+      setState(() => _marking = false);
+    } else if (_searchOpen) {
+      _toggleSearch();
+    } else {
+      _immersion.showControls();
+    }
   }
 
   void _onViewControllerChanged() {
@@ -264,6 +326,9 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
 
   @override
   void dispose() {
+    _immersion
+      ..removeListener(_onImmersionChanged)
+      ..dispose();
     _saveDebounce?.cancel();
     _speechSaveDebounce?.cancel();
     _controller.removeListener(_onViewControllerChanged);
@@ -476,6 +541,7 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
   }
 
   void _toggleSearch() {
+    _immersion.showControls();
     if (_searchOpen) {
       _searcher.resetTextSearch();
       _searchController.clear();
@@ -888,120 +954,14 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
     final book = _book;
     // Repaint page overlays when a bookmark is added, removed or restored.
     ref.watch(readerBookmarks(widget.bookId));
-    return Scaffold(
+    // Keep the viewer in the same Scaffold slot with the same controller.
+    // pdfrx retains the document offset when the toolbar height changes.
+    final reader = Scaffold(
       backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: '返回书库',
-          onPressed: _close,
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-        titleSpacing: 0,
-        title: book == null
-            ? const Text('阅读')
-            : Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    book.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium,
-                  ),
-                  Text(
-                    book.author.isEmpty ? book.format.label : book.author,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
-                    ),
-                  ),
-                ],
-              ),
-        actions: [
-          CurrentBookmarkButton(
-            bookId: widget.bookId,
-            enabled: _totalPages > 0 && !_marking && !_capturing,
-            position: (_page, null, null),
-            onAdd: _addBookmark,
-          ),
-          IconButton(
-            tooltip: '搜索',
-            onPressed: _totalPages > 0 ? _toggleSearch : null,
-            icon: const Icon(Icons.search_rounded),
-          ),
-          IconButton(
-            tooltip: '目录',
-            onPressed: _totalPages > 0 ? _showOutline : null,
-            icon: const Icon(Icons.format_list_bulleted_rounded),
-          ),
-          PopupMenuButton<_PdfReaderAction>(
-            tooltip: '更多阅读工具',
-            icon: const Icon(Icons.more_vert_rounded),
-            onSelected: (action) {
-              switch (action) {
-                case _PdfReaderAction.tts:
-                  unawaited(_openTts());
-                case _PdfReaderAction.bookmarks:
-                  unawaited(_showBookmarks());
-                case _PdfReaderAction.settings:
-                  unawaited(_showPdfSettings());
-              }
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: _PdfReaderAction.tts,
-                child: ListTile(
-                  leading: Icon(Icons.headphones_rounded),
-                  title: Text('朗读'),
-                ),
-              ),
-              PopupMenuItem(
-                value: _PdfReaderAction.bookmarks,
-                child: ListTile(
-                  leading: Icon(Icons.bookmark_outline_rounded),
-                  title: Text('书签'),
-                ),
-              ),
-              PopupMenuItem(
-                value: _PdfReaderAction.settings,
-                child: ListTile(
-                  leading: Icon(Icons.tune_rounded),
-                  title: Text('阅读设置'),
-                ),
-              ),
-            ],
-          ),
-          if (_totalPages > 0)
-            Center(
-              child: Tooltip(
-                message: '跳转页码',
-                child: TextButton(
-                  key: const Key('reader-page-indicator'),
-                  onPressed: _showPageJump,
-                  style: TextButton.styleFrom(
-                    foregroundColor: theme.colorScheme.onSurface.withValues(
-                      alpha: 0.65,
-                    ),
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  child: Text(
-                    '$_page / $_totalPages',
-                    style: theme.textTheme.labelMedium?.copyWith(
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          const SizedBox(width: 10),
-        ],
-        bottom: _searchOpen ? _buildSearchBar(theme) : null,
-      ),
+      appBar: _immersion.active ? null : _buildReaderBar(theme, book),
       body: _buildBody(theme),
-      floatingActionButton: _file == null || _totalPages == 0
+      floatingActionButton:
+          _immersion.active || _file == null || _totalPages == 0
           ? null
           : FloatingActionButton.small(
               tooltip: _marking ? '取消框选' : '标记区域',
@@ -1010,6 +970,125 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
                 _marking ? Icons.close_rounded : Icons.crop_free_rounded,
               ),
             ),
+    );
+    if (!_immersion.enabled) return reader;
+    return PopScope<Object?>(
+      canPop: !_immersion.active && !_searchOpen && !_marking && !_capturing,
+      onPopInvokedWithResult: _onBack,
+      child: reader,
+    );
+  }
+
+  AppBar _buildReaderBar(ThemeData theme, Book? book) {
+    return AppBar(
+      leading: IconButton(
+        tooltip: '返回书库',
+        onPressed: _close,
+        icon: const Icon(Icons.arrow_back_rounded),
+      ),
+      titleSpacing: 0,
+      title: book == null
+          ? const Text('阅读')
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  book.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium,
+                ),
+                Text(
+                  book.author.isEmpty ? book.format.label : book.author,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                  ),
+                ),
+              ],
+            ),
+      actions: [
+        CurrentBookmarkButton(
+          bookId: widget.bookId,
+          enabled: _totalPages > 0 && !_marking && !_capturing,
+          position: (_page, null, null),
+          onAdd: _addBookmark,
+        ),
+        IconButton(
+          tooltip: '搜索',
+          onPressed: _totalPages > 0 ? _toggleSearch : null,
+          icon: const Icon(Icons.search_rounded),
+        ),
+        IconButton(
+          tooltip: '目录',
+          onPressed: _totalPages > 0 ? _showOutline : null,
+          icon: const Icon(Icons.format_list_bulleted_rounded),
+        ),
+        PopupMenuButton<_PdfReaderAction>(
+          tooltip: '更多阅读工具',
+          icon: const Icon(Icons.more_vert_rounded),
+          onSelected: (action) {
+            switch (action) {
+              case _PdfReaderAction.tts:
+                unawaited(_openTts());
+              case _PdfReaderAction.bookmarks:
+                unawaited(_showBookmarks());
+              case _PdfReaderAction.settings:
+                unawaited(_showPdfSettings());
+            }
+          },
+          itemBuilder: (context) => const [
+            PopupMenuItem(
+              value: _PdfReaderAction.tts,
+              child: ListTile(
+                leading: Icon(Icons.headphones_rounded),
+                title: Text('朗读'),
+              ),
+            ),
+            PopupMenuItem(
+              value: _PdfReaderAction.bookmarks,
+              child: ListTile(
+                leading: Icon(Icons.bookmark_outline_rounded),
+                title: Text('书签'),
+              ),
+            ),
+            PopupMenuItem(
+              value: _PdfReaderAction.settings,
+              child: ListTile(
+                leading: Icon(Icons.tune_rounded),
+                title: Text('阅读设置'),
+              ),
+            ),
+          ],
+        ),
+        if (_totalPages > 0)
+          Center(
+            child: Tooltip(
+              message: '跳转页码',
+              child: TextButton(
+                key: const Key('reader-page-indicator'),
+                onPressed: _showPageJump,
+                style: TextButton.styleFrom(
+                  foregroundColor: theme.colorScheme.onSurface.withValues(
+                    alpha: 0.65,
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: Text(
+                  '$_page / $_totalPages',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(width: 10),
+      ],
+      bottom: _searchOpen ? _buildSearchBar(theme) : null,
     );
   }
 
@@ -1071,6 +1150,8 @@ class _PdfReaderPageState extends ConsumerState<PdfReaderPage> {
           verticalCacheExtent: 0.5,
           pagePaintCallbacks: [_searcher.pageTextMatchPaintCallback],
           pageOverlaysBuilder: _buildPageMarkers,
+          onGeneralTap: _immersion.enabled ? _onReaderTap : null,
+          linkHandlerParams: _immersion.enabled ? _androidLinks : null,
           textSelectionParams: const PdfTextSelectionParams(enabled: false),
           onPageChanged: _onPageChanged,
           onViewerReady: (document, controller) {

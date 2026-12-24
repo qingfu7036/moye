@@ -14,6 +14,7 @@ import '../../../core/models/book.dart';
 import '../../../core/models/bookmark.dart';
 import '../../../core/models/speech_progress.dart';
 import '../../../core/models/reading_progress.dart';
+import '../../../core/storage/android_book_cache.dart';
 import '../../../core/storage/app_paths.dart';
 import '../../../core/storage/book_file_store.dart';
 
@@ -72,14 +73,52 @@ class LibraryRepository {
       );
     }
 
+    return _importSource(
+      resolvedName: resolvedName,
+      format: format,
+      source: source.openRead(),
+    );
+  }
+
+  /// Stream directly to the library staging file, even without a source path.
+  Future<ImportOutcome> importStream({
+    required String sourceName,
+    required Stream<List<int>> source,
+    AndroidBookCache? cache,
+  }) async {
+    final format = BookFormat.fromFileName(sourceName);
+    if (format == null) {
+      return ImportOutcome(
+        kind: ImportOutcomeKind.unsupported,
+        sourceName: sourceName,
+        message: '不支持的文件格式',
+      );
+    }
+    return _importSource(
+      resolvedName: sourceName,
+      format: format,
+      source: source,
+      cache: cache,
+      copyError: '读取所选文件失败',
+    );
+  }
+
+  Future<ImportOutcome> _importSource({
+    required String resolvedName,
+    required BookFormat format,
+    required Stream<List<int>> source,
+    AndroidBookCache? cache,
+    String copyError = '导入失败',
+  }) async {
     final id = uuid.v4();
     StoredBookFile? stored;
     String? coverPath;
     try {
       stored = await files.copyIntoLibrary(
-        source: source.openRead(),
+        source: source,
         id: id,
         format: format,
+        cache: cache,
       );
       final existing = database.raw.select(
         'SELECT id, title, relative_path FROM books WHERE file_hash = ?',
@@ -220,60 +259,8 @@ class LibraryRepository {
       return ImportOutcome(
         kind: ImportOutcomeKind.failed,
         sourceName: resolvedName,
-        message: '导入失败：$error',
+        message: stored == null ? '$copyError：$error' : '导入失败：$error',
       );
-    }
-  }
-
-  /// Accepts a SAF/content-URI stream on Android as well as a desktop file.
-  ///
-  /// file_picker v13 exposes [PlatformFile.readAsByteStream], so the Phase 1
-  /// import path does not depend on the platform returning a local path.
-  Future<ImportOutcome> importStream({
-    required String sourceName,
-    required Stream<List<int>> source,
-  }) async {
-    final format = BookFormat.fromFileName(sourceName);
-    if (format == null) {
-      return ImportOutcome(
-        kind: ImportOutcomeKind.unsupported,
-        sourceName: sourceName,
-        message: '不支持的文件格式',
-      );
-    }
-    final temp = File(
-      p.join(
-        paths.cacheDir.path,
-        'pick-${uuid.v4()}${p.extension(sourceName)}',
-      ),
-    );
-    IOSink? sink;
-    try {
-      sink = temp.openWrite(mode: FileMode.writeOnly);
-      await for (final chunk in source) {
-        sink.add(chunk);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      return await importFile(temp.path, sourceName: sourceName);
-    } catch (error) {
-      return ImportOutcome(
-        kind: ImportOutcomeKind.failed,
-        sourceName: sourceName,
-        message: '读取所选文件失败：$error',
-      );
-    } finally {
-      try {
-        await sink?.close();
-      } catch (_) {
-        // Do not let a broken sink mask the import result.
-      }
-      try {
-        if (await temp.exists()) await temp.delete();
-      } catch (_) {
-        // A temp file in cache/ is safe to leave for the cleanup phase.
-      }
     }
   }
 

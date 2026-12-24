@@ -4,6 +4,7 @@ import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 import '../models/book.dart';
+import 'android_book_cache.dart';
 import 'app_paths.dart';
 
 class StoredBookFile {
@@ -50,6 +51,7 @@ class BookFileStore {
     required Stream<List<int>> source,
     required String id,
     required BookFormat format,
+    AndroidBookCache? cache,
   }) async {
     final extension = extensionFor(format);
     final temp = File(p.join(paths.booksDir.path, '.import-$id.part'));
@@ -58,21 +60,24 @@ class BookFileStore {
     var size = 0;
     IOSink? sink;
     try {
-      final digestSink = _DigestSink();
-      final hasher = sha256.startChunkedConversion(digestSink);
-      sink = temp.openWrite(mode: FileMode.writeOnly);
-      await for (final chunk in source) {
-        size += chunk.length;
-        sink.add(chunk);
-        hasher.add(chunk);
-      }
-      await sink.flush();
-      await sink.close();
-      sink = null;
-      hasher.close();
-      final digest = digestSink.value;
-      if (digest == null) {
-        throw StateError('SHA-256 计算未产生结果');
+      final Digest digest;
+      if (cache != null && await cache.take(temp)) {
+        size = await temp.length();
+        digest = await sha256.bind(temp.openRead()).single;
+      } else {
+        final digestSink = _DigestSink();
+        final hasher = sha256.startChunkedConversion(digestSink);
+        sink = temp.openWrite(mode: FileMode.writeOnly);
+        await sink.addStream(source.map((chunk) {
+          size += chunk.length;
+          hasher.add(chunk);
+          return chunk;
+        }));
+        await sink.close();
+        sink = null;
+        hasher.close();
+        digest = digestSink.value ??
+            (throw StateError('SHA-256 计算未产生结果'));
       }
       await temp.rename(destination.path);
       return StoredBookFile(

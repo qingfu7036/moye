@@ -8,9 +8,11 @@ class PickedBookSource {
   const PickedBookSource({
     required this.name,
     required this.openStream,
+    this.pickerPath,
   });
 
   final String name;
+  final String? pickerPath;
   final Stream<List<int>> Function() openStream;
 }
 
@@ -28,6 +30,7 @@ class SystemBookPicker implements BookPicker {
       for (final file in files)
         PickedBookSource(
           name: file.name,
+          pickerPath: file.path,
           openStream: () => file.readAsByteStream(),
         ),
     ];

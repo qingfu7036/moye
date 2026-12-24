@@ -1,12 +1,16 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/app_router.dart';
+import '../../../app/providers.dart';
+import '../../../core/models/book.dart';
 import 'book_imports.dart';
 
-/// Sits above the router so dropping a book never changes the current page.
+/// Bridges Windows file drops and Android Open with to one import queue.
 class BookImportHost extends ConsumerStatefulWidget {
   const BookImportHost({super.key, required this.child});
 
@@ -18,18 +22,63 @@ class BookImportHost extends ConsumerStatefulWidget {
 
 class _BookImportHostState extends ConsumerState<BookImportHost> {
   static const _channel = MethodChannel('app.moye/book_drop');
+  static const _openChannel = MethodChannel('app.moye/open_book');
   bool _hovering = false;
 
   @override
   void initState() {
     super.initState();
     if (Platform.isWindows) _channel.setMethodCallHandler(_onDrag);
+    if (Platform.isAndroid) {
+      _openChannel.setMethodCallHandler(_onOpen);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) unawaited(_openChannel.invokeMethod<void>('ready'));
+      });
+    }
   }
 
   @override
   void dispose() {
     if (Platform.isWindows) _channel.setMethodCallHandler(null);
+    if (Platform.isAndroid) _openChannel.setMethodCallHandler(null);
     super.dispose();
+  }
+
+  Future<void> _onOpen(MethodCall call) async {
+    if (call.method != 'open') throw MissingPluginException();
+    if (!mounted) return;
+    final args = call.arguments;
+    if (args is! Map || args['path'] is! String || args['name'] is! String) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('无法打开，请检查文件是否可读，以及是否为 PDF 或 EPUB。')),
+      );
+      return;
+    }
+    final book = await ref
+        .read(bookImportsProvider.notifier)
+        .openFile(path: args['path'] as String, name: args['name'] as String);
+    if (!mounted || book == null) return;
+    final path = switch (book.format) {
+      BookFormat.pdf => '/reader/${book.id}',
+      BookFormat.epub => '/reader/epub/${book.id}',
+      _ => null,
+    };
+    if (path == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    final router = ref.read(appRouterProvider);
+    final current = router.state.uri.path;
+    if (current == path) return;
+    final opened = current.startsWith('/reader/')
+        ? router.pushReplacement<void>(path)
+        : router.push<void>(path);
+    // Do not tie Android's temporary file lifetime to the reading session.
+    unawaited(
+      opened.then((_) {
+        if (!mounted) return;
+        ref.invalidate(libraryBooksProvider);
+        ref.invalidate(storageStatsProvider);
+      }),
+    );
   }
 
   Future<void> _onDrag(MethodCall call) async {

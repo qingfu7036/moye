@@ -2,8 +2,11 @@ import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../../app/providers.dart';
+import '../../../core/models/book.dart';
+import '../../../core/storage/android_book_cache.dart';
 import '../data/book_picker.dart';
 import '../data/library_repository.dart';
 
@@ -37,16 +40,61 @@ class BookImports extends Notifier<BookImportState> {
     return repo.importFile(path);
   });
 
-  Future<void> addPicked(List<PickedBookSource> files) => _enqueue(
-    files,
-    (repo, file) =>
-        repo.importStream(sourceName: file.name, source: file.openStream()),
-  );
+  Future<void> addPicked(List<PickedBookSource> files) =>
+      _enqueue(files, (repo, file) async {
+        final cache = await _temporaryCopy(file.pickerPath, picker: true);
+        try {
+          return await repo.importStream(
+            sourceName: file.name,
+            source: file.openStream(),
+            cache: cache,
+          );
+        } finally {
+          await cache?.release();
+        }
+      });
+
+  Future<AndroidBookCache?> _temporaryCopy(
+    String? path, {
+    required bool picker,
+  }) async {
+    if (!Platform.isAndroid || path == null) return null;
+    try {
+      final root = await getTemporaryDirectory();
+      return picker
+          ? await AndroidBookCache.forPicker(root, path)
+          : await AndroidBookCache.forOpen(root, path);
+    } on Exception {
+      // If Android cannot report a private cache root, use the read-only path.
+      return null;
+    }
+  }
+
+  /// Android keeps [path] alive until this import finishes. The public name
+  /// carries the actual extension, while the temporary file is opaque.
+  Future<Book?> openFile({required String path, required String name}) async {
+    Book? book;
+    await _enqueue([path], (repo, file) async {
+      final cache = await _temporaryCopy(file, picker: false);
+      // MainActivity owns cleanup for ACTION_VIEW when rename isn't possible.
+      final outcome = cache == null
+          ? await repo.importFile(file, sourceName: name)
+          : await repo.importStream(
+              sourceName: name,
+              source: File(file).openRead(),
+              cache: cache,
+            );
+      book = outcome.book;
+      return outcome;
+    }, openAfterImport: true);
+    return book;
+  }
 
   Future<void> _enqueue<T>(
     List<T> files,
-    Future<ImportOutcome> Function(LibraryRepository, T) importOne,
-  ) {
+    Future<ImportOutcome> Function(LibraryRepository, T) importOne, {
+    bool openAfterImport = false,
+  }) {
     if (files.isEmpty) return Future.value();
     return _tail = _tail.then((_) async {
       if (!ref.mounted) return;
@@ -90,7 +138,9 @@ class BookImports extends Notifier<BookImportState> {
       ];
       state = BookImportState(
         selectedId: imported == 1 ? selectedId : null,
-        summary: parts.join(' · '),
+        summary: openAfterImport && failed + unsupported == 0
+            ? null
+            : parts.join(' · '),
       );
     });
   }

@@ -21,6 +21,7 @@ import 'epub_anchor.dart';
 import 'widgets/epub_image_block.dart';
 import 'widgets/bookmarks_sheet.dart';
 import 'widgets/reader_bookmarks.dart';
+import 'widgets/reader_immersion.dart';
 import 'widgets/region_mark_layer.dart';
 import 'widgets/tts_sheet.dart';
 
@@ -109,11 +110,15 @@ class _EpubSpanTable extends StatelessWidget {
     required this.rows,
     required this.cellStyle,
     required this.palette,
+    this.onTextTap,
+    this.onSelectionChanged,
   });
 
   final List<List<EpubTableCell>> rows;
   final TextStyle cellStyle;
   final _EpubPalette palette;
+  final VoidCallback? onTextTap;
+  final SelectionChangedCallback? onSelectionChanged;
 
   static const double _padding = 6;
   static const double _minColumnWidth = 48;
@@ -149,6 +154,8 @@ class _EpubSpanTable extends StatelessWidget {
                     ? const SizedBox.shrink()
                     : SelectableText(
                         placed.cell.text,
+                        onTap: onTextTap,
+                        onSelectionChanged: onSelectionChanged,
                         style: placed.cell.isHeader
                             ? cellStyle.copyWith(fontWeight: FontWeight.w700)
                             : cellStyle,
@@ -310,6 +317,11 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   final ItemScrollController _scroll = ItemScrollController();
   final ItemPositionsListener _positions = ItemPositionsListener.create();
   final GlobalKey _captureKey = GlobalKey();
+  final _immersion = ReaderImmersion();
+  Timer? _singleTap;
+  PointerDownEvent? _tapStart;
+  bool _ignoreReadingTap = false;
+  bool _hasSelection = false;
   final TextEditingController _searchController = TextEditingController();
   late final LibraryRepository _repository;
   late final TtsService _tts;
@@ -379,6 +391,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   @override
   void initState() {
     super.initState();
+    _immersion.addListener(_onImmersionChanged);
     _repository = ref.read(libraryRepositoryProvider);
     _tts = TtsService()..addListener(_onTtsChanged);
     _positions.itemPositions.addListener(_onPositions);
@@ -387,6 +400,10 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
 
   @override
   void dispose() {
+    _singleTap?.cancel();
+    _immersion
+      ..removeListener(_onImmersionChanged)
+      ..dispose();
     unawaited(_images?.dispose());
     _positions.itemPositions.removeListener(_onPositions);
     _tts
@@ -1183,6 +1200,14 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   }
 
   void _onPointerDown(PointerDownEvent event) {
+    if (_immersion.enabled) {
+      _tapStart = event;
+      _ignoreReadingTap =
+          _activePointers.isNotEmpty ||
+          _hasSelection ||
+          (_singleTap?.isActive ?? false);
+      _singleTap?.cancel();
+    }
     _activePointers[event.pointer] = event.localPosition;
     if (_activePointers.length != 2) return;
     final points = _activePointers.values.toList(growable: false);
@@ -1194,6 +1219,11 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
 
   void _onPointerMove(PointerMoveEvent event) {
     if (!_activePointers.containsKey(event.pointer)) return;
+    final start = _tapStart;
+    if (start != null &&
+        (event.position - start.position).distance > kTouchSlop) {
+      _ignoreReadingTap = true;
+    }
     _activePointers[event.pointer] = event.localPosition;
     if (_activePointers.length != 2 || _pinchStartDistance <= 0) return;
     final points = _activePointers.values.toList(growable: false);
@@ -1209,10 +1239,63 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
   }
 
   void _onPointerEnd(PointerEvent event) {
+    final start = _tapStart;
+    if (start != null &&
+        (event is PointerCancelEvent ||
+            event.timeStamp - start.timeStamp >= kLongPressTimeout)) {
+      _ignoreReadingTap = true;
+    }
+    _tapStart = null;
     _activePointers.remove(event.pointer);
     if (_activePointers.length < 2) {
       _pinchStartDistance = 0;
     }
+  }
+
+  void _onImmersionChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onTextSelection(TextSelection selection, SelectionChangedCause? cause) {
+    _hasSelection = selection.isValid && !selection.isCollapsed;
+    if (_hasSelection) {
+      _ignoreReadingTap = true;
+      _singleTap?.cancel();
+    }
+  }
+
+  // SelectableText owns its tap recognizer. Allow a second tap to select
+  // a word before acting on the first, and let child controls win gestures.
+  void _onReadingTap() {
+    if (_marking || _searchOpen || _ignoreReadingTap || _hasSelection) return;
+    _singleTap?.cancel();
+    _singleTap = Timer(kDoubleTapTimeout, () {
+      if (!mounted ||
+          _marking ||
+          _searchOpen ||
+          _hasSelection ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      _immersion.toggle();
+    });
+  }
+
+  Widget _readingSurface(Widget child) {
+    if (!_immersion.enabled) return child;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      excludeFromSemantics: true,
+      onTap: () {
+        if (_hasSelection) {
+          FocusManager.instance.primaryFocus?.unfocus();
+          _hasSelection = false;
+          return;
+        }
+        _onReadingTap();
+      },
+      child: child,
+    );
   }
 
   void _onTrackpadStart(PointerPanZoomStartEvent event) {
@@ -1309,9 +1392,10 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: _immersion.enabled,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheetState) => SafeArea(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -1357,7 +1441,7 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  '文字和图片会一起缩放；图片放大后超宽可左右拖动，点图片右上角按钮可全屏查看。也可用右上角 +/-、Ctrl+滚轮或双指缩放。',
+                  _immersion.enabled ? '轻点正文隐藏或显示工具栏。双指缩放文字和图片，点图片右上角可全屏查看。' : '文字和图片会一起缩放；图片放大后超宽可左右拖动，点图片右上角按钮可全屏查看。也可用右上角 +/-、Ctrl+滚轮或双指缩放。',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurface
                         .withValues(alpha: 0.55),
@@ -1393,124 +1477,209 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     final chapter = _chapter;
     final palette = _epubPalettes[_paletteIndex];
     final compact = MediaQuery.sizeOf(context).width < 440;
-    return Scaffold(
+    final mobile = _immersion.enabled;
+    final body = Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerEnd,
+      onPointerCancel: _onPointerEnd,
+      onPointerPanZoomStart: _onTrackpadStart,
+      onPointerPanZoomUpdate: _onTrackpadUpdate,
+      onPointerSignal: _onPointerSignal,
+      child: _buildBody(palette),
+    );
+    final page = Scaffold(
       backgroundColor: palette.background,
-      appBar: AppBar(
-        backgroundColor: palette.background,
-        foregroundColor: palette.foreground,
-        leading: IconButton(
-          tooltip: '返回书库',
-          onPressed: _close,
-          icon: const Icon(Icons.arrow_back_rounded),
-        ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              _book?.title ?? '阅读',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: Theme.of(context).textTheme.titleMedium
-                  ?.copyWith(color: palette.foreground),
-            ),
-            if (chapter != null)
-              Text(
-                chapter.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.labelSmall
-                    ?.copyWith(color: palette.muted),
+      appBar: _immersion.active
+          ? null
+          : AppBar(
+              backgroundColor: palette.background,
+              foregroundColor: palette.foreground,
+              leading: IconButton(
+                tooltip: '返回书库',
+                onPressed: _close,
+                icon: const Icon(Icons.arrow_back_rounded),
               ),
-          ],
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _book?.title ?? '阅读',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleMedium
+                        ?.copyWith(color: palette.foreground),
+                  ),
+                  if (chapter != null &&
+                      (!mobile ||
+                          MediaQuery.textScalerOf(context).scale(16) <= 20))
+                    Text(
+                      chapter.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: Theme.of(context).textTheme.labelSmall
+                          ?.copyWith(color: palette.muted),
+                    ),
+                ],
+              ),
+              actions: [
+                CurrentBookmarkButton(
+                  bookId: widget.bookId,
+                  enabled:
+                      chapter != null && chapter.blocks.isNotEmpty && !_marking,
+                  position: (null, _chapterIndex, _currentBlock),
+                  onAdd: _addBookmark,
+                ),
+                IconButton(
+                  tooltip: '搜索',
+                  onPressed: document == null ? null : _toggleSearch,
+                  icon: const Icon(Icons.search_rounded),
+                ),
+                if (!mobile)
+                  IconButton(
+                    constraints: compact
+                        ? const BoxConstraints.tightFor(width: 34)
+                        : null,
+                    tooltip: '整体缩小（Ctrl+滚轮）',
+                    onPressed: _fontSize <= 15 ? null : () => _zoomBy(-1),
+                    icon: const Icon(Icons.zoom_out_rounded),
+                  ),
+                if (!mobile)
+                  IconButton(
+                    constraints: compact
+                        ? const BoxConstraints.tightFor(width: 34)
+                        : null,
+                    tooltip: '整体放大（Ctrl+滚轮）',
+                    onPressed: _fontSize >= 36 ? null : () => _zoomBy(1),
+                    icon: const Icon(Icons.zoom_in_rounded),
+                  ),
+                IconButton(
+                  tooltip: '目录',
+                  onPressed: document == null ? null : _showToc,
+                  icon: const Icon(Icons.format_list_bulleted_rounded),
+                ),
+                PopupMenuButton<_EpubReaderAction>(
+                  tooltip: '更多阅读工具',
+                  icon: const Icon(Icons.more_vert_rounded),
+                  onSelected: (action) {
+                    switch (action) {
+                      case _EpubReaderAction.tts:
+                        unawaited(_openTts());
+                      case _EpubReaderAction.bookmarks:
+                        unawaited(_showBookmarks());
+                      case _EpubReaderAction.settings:
+                        unawaited(_showSettings());
+                    }
+                  },
+                  itemBuilder: (context) => const [
+                    PopupMenuItem(
+                      value: _EpubReaderAction.tts,
+                      child: ListTile(
+                        leading: Icon(Icons.headphones_rounded),
+                        title: Text('朗读'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _EpubReaderAction.bookmarks,
+                      child: ListTile(
+                        leading: Icon(Icons.bookmark_outline_rounded),
+                        title: Text('书签'),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: _EpubReaderAction.settings,
+                      child: ListTile(
+                        leading: Icon(Icons.text_fields_rounded),
+                        title: Text('阅读设置'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              bottom: _searchOpen ? _buildSearchBar(palette) : null,
+            ),
+      body: mobile ? SafeArea(top: _immersion.active, child: body) : body,
+      floatingActionButton: mobile
+          ? null
+          : FloatingActionButton.small(
+              tooltip: _marking ? '取消框选' : '标记区域',
+              onPressed: () => setState(() => _marking = !_marking),
+              child: Icon(
+                _marking ? Icons.close_rounded : Icons.crop_free_rounded,
+              ),
+            ),
+    );
+    if (!mobile) return page;
+    return PopScope<Object?>(
+      canPop: !_immersion.active && !_marking && !_searchOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_immersion.active) {
+          _immersion.showControls();
+        } else if (_marking) {
+          setState(() => _marking = false);
+        } else if (_searchOpen) {
+          _clearSearch();
+        }
+      },
+      child: Listener(onPointerDown: (_) => _singleTap?.cancel(), child: page),
+    );
+  }
+
+  Widget _mobileTools(_EpubPalette palette, int chapters) {
+    return IconButtonTheme(
+      data: IconButtonThemeData(
+        style: IconButton.styleFrom(
+          foregroundColor: palette.foreground,
+          disabledForegroundColor: palette.muted.withValues(alpha: 0.45),
         ),
-        actions: [
-          CurrentBookmarkButton(
-            bookId: widget.bookId,
-            enabled: chapter != null && chapter.blocks.isNotEmpty && !_marking,
-            position: (null, _chapterIndex, _currentBlock),
-            onAdd: _addBookmark,
-          ),
+      ),
+      child: Row(
+        children: [
           IconButton(
-            tooltip: '搜索',
-            onPressed: document == null ? null : _toggleSearch,
-            icon: const Icon(Icons.search_rounded),
-          ),
-          IconButton(
-            constraints: compact
-                ? const BoxConstraints.tightFor(width: 34)
+            key: const Key('epub-previous-page'),
+            tooltip: '上一页',
+            onPressed:
+                _chapterIndex > 0 || _currentBlock > 0 || _withinBlock > 0
+                ? _pageBackward
                 : null,
-            tooltip: '整体缩小（Ctrl+滚轮）',
+            icon: const Icon(Icons.keyboard_arrow_up_rounded),
+          ),
+          Expanded(
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                '${_chapterIndex + 1}/$chapters 章 · $_percentLabel',
+                key: const Key('epub-chapter-indicator'),
+                style: TextStyle(color: palette.muted, fontSize: 12),
+              ),
+            ),
+          ),
+          IconButton(
+            key: const Key('epub-next-page'),
+            tooltip: '下一页',
+            onPressed: _pageForward,
+            icon: const Icon(Icons.keyboard_arrow_down_rounded),
+          ),
+          IconButton(
+            tooltip: '整体缩小',
             onPressed: _fontSize <= 15 ? null : () => _zoomBy(-1),
             icon: const Icon(Icons.zoom_out_rounded),
           ),
           IconButton(
-            constraints: compact
-                ? const BoxConstraints.tightFor(width: 34)
-                : null,
-            tooltip: '整体放大（Ctrl+滚轮）',
+            tooltip: '整体放大',
             onPressed: _fontSize >= 36 ? null : () => _zoomBy(1),
             icon: const Icon(Icons.zoom_in_rounded),
           ),
           IconButton(
-            tooltip: '目录',
-            onPressed: document == null ? null : _showToc,
-            icon: const Icon(Icons.format_list_bulleted_rounded),
-          ),
-          PopupMenuButton<_EpubReaderAction>(
-            tooltip: '更多阅读工具',
-            icon: const Icon(Icons.more_vert_rounded),
-            onSelected: (action) {
-              switch (action) {
-                case _EpubReaderAction.tts:
-                  unawaited(_openTts());
-                case _EpubReaderAction.bookmarks:
-                  unawaited(_showBookmarks());
-                case _EpubReaderAction.settings:
-                  unawaited(_showSettings());
-              }
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: _EpubReaderAction.tts,
-                child: ListTile(
-                  leading: Icon(Icons.headphones_rounded),
-                  title: Text('朗读'),
-                ),
-              ),
-              PopupMenuItem(
-                value: _EpubReaderAction.bookmarks,
-                child: ListTile(
-                  leading: Icon(Icons.bookmark_outline_rounded),
-                  title: Text('书签'),
-                ),
-              ),
-              PopupMenuItem(
-                value: _EpubReaderAction.settings,
-                child: ListTile(
-                  leading: Icon(Icons.text_fields_rounded),
-                  title: Text('阅读设置'),
-                ),
-              ),
-            ],
+            tooltip: _marking ? '取消框选' : '标记区域',
+            onPressed: () => setState(() => _marking = !_marking),
+            icon: Icon(
+              _marking ? Icons.close_rounded : Icons.crop_free_rounded,
+            ),
           ),
         ],
-        bottom: _searchOpen ? _buildSearchBar(palette) : null,
-      ),
-      body: Listener(
-        behavior: HitTestBehavior.translucent,
-        onPointerDown: _onPointerDown,
-        onPointerMove: _onPointerMove,
-        onPointerUp: _onPointerEnd,
-        onPointerCancel: _onPointerEnd,
-        onPointerPanZoomStart: _onTrackpadStart,
-        onPointerPanZoomUpdate: _onTrackpadUpdate,
-        onPointerSignal: _onPointerSignal,
-        child: _buildBody(palette),
-      ),
-      floatingActionButton: FloatingActionButton.small(
-        tooltip: _marking ? '取消框选' : '标记区域',
-        onPressed: () => setState(() => _marking = !_marking),
-        child: Icon(_marking ? Icons.close_rounded : Icons.crop_free_rounded),
       ),
     );
   }
@@ -1567,96 +1736,104 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
             onSelected: _onRegionSelected,
             onAnnotationTap: _showAnnotation,
             onCancel: () => setState(() => _marking = false),
-            child: ScrollablePositionedList.builder(
-              key: ValueKey('epub-chapter-$_chapterIndex-$_listGeneration'),
-              itemScrollController: _scroll,
-              scrollOffsetController: _offset,
-              itemPositionsListener: _positions,
-              initialScrollIndex: _initialBlock.clamp(
-                0,
-                chapter.blocks.length - 1,
-              ),
-              padding: const EdgeInsets.fromLTRB(0, 18, 22, 28),
-              itemCount: chapter.blocks.length,
-              itemBuilder: (context, index) {
-                final bookmark = bookmarks?[(null, _chapterIndex, index)];
-                final content = _block(chapter.blocks[index], palette, index);
-                return Stack(
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.only(left: 22),
-                      child: index == _ttsHighlightBlock
-                          ? ColoredBox(
-                              color: palette.muted.withValues(alpha: 0.10),
-                              child: content,
-                            )
-                          : content,
-                    ),
-                    if (bookmark != null && !_marking)
-                      Positioned(
-                        top: 0,
-                        left: 0,
-                        width: 22,
-                        height: 28,
-                        child: BookmarkRibbon(
-                          bookmark: bookmark,
-                          onRemove: () =>
-                              unawaited(removeReaderBookmark(ref, bookmark)),
-                        ),
+            child: _readingSurface(
+              ScrollablePositionedList.builder(
+                key: ValueKey('epub-chapter-$_chapterIndex-$_listGeneration'),
+                itemScrollController: _scroll,
+                scrollOffsetController: _offset,
+                itemPositionsListener: _positions,
+                initialScrollIndex: _initialBlock.clamp(
+                  0,
+                  chapter.blocks.length - 1,
+                ),
+                padding: const EdgeInsets.fromLTRB(0, 18, 22, 28),
+                itemCount: chapter.blocks.length,
+                itemBuilder: (context, index) {
+                  final bookmark = bookmarks?[(null, _chapterIndex, index)];
+                  final content = _block(chapter.blocks[index], palette, index);
+                  return Stack(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(left: 22),
+                        child: index == _ttsHighlightBlock
+                            ? ColoredBox(
+                                color: palette.muted.withValues(alpha: 0.10),
+                                child: content,
+                              )
+                            : content,
                       ),
-                  ],
-                );
-              },
+                      if (bookmark != null && !_marking)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          width: 22,
+                          height: 28,
+                          child: BookmarkRibbon(
+                            bookmark: bookmark,
+                            onRemove: () =>
+                                unawaited(removeReaderBookmark(ref, bookmark)),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
             ),
           ),
         ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
-          color: palette.background,
-          child: Column(
-            children: [
-              Row(
-                children: [
-                  TextButton.icon(
-                    key: const Key('epub-previous-page'),
-                    onPressed:
-                        _chapterIndex > 0 ||
-                            _currentBlock > 0 ||
-                            _withinBlock > 0
-                        ? _pageBackward
-                        : null,
-                    icon: const Icon(Icons.keyboard_arrow_up_rounded, size: 18),
-                    label: const Text('上一页'),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '第 ${_chapterIndex + 1} / ${document.chapters.length} 章'
-                      ' · 第 ${_currentBlock + 1} / ${chapter.blocks.length} 段',
-                      key: const Key('epub-chapter-indicator'),
-                      textAlign: TextAlign.center,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(color: palette.muted, fontSize: 11),
+        if (_immersion.enabled && !_immersion.active)
+          _mobileTools(palette, document.chapters.length)
+        else if (!_immersion.enabled)
+          Container(
+            padding: const EdgeInsets.fromLTRB(6, 4, 6, 6),
+            color: palette.background,
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    TextButton.icon(
+                      key: const Key('epub-previous-page'),
+                      onPressed:
+                          _chapterIndex > 0 ||
+                              _currentBlock > 0 ||
+                              _withinBlock > 0
+                          ? _pageBackward
+                          : null,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_up_rounded,
+                        size: 18,
+                      ),
+                      label: const Text('上一页'),
                     ),
-                  ),
-                  TextButton.icon(
-                    key: const Key('epub-next-page'),
-                    onPressed: _pageForward,
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 18,
+                    Expanded(
+                      child: Text(
+                        '第 ${_chapterIndex + 1} / ${document.chapters.length} 章'
+                        ' · 第 ${_currentBlock + 1} / ${chapter.blocks.length} 段',
+                        key: const Key('epub-chapter-indicator'),
+                        textAlign: TextAlign.center,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(color: palette.muted, fontSize: 11),
+                      ),
                     ),
-                    label: const Text('下一页'),
-                  ),
-                ],
-              ),
-              Text(
-                '全书 $_percentLabel · 可使用滚轮或触控板滚动',
-                style: TextStyle(color: palette.muted, fontSize: 10),
-              ),
-            ],
+                    TextButton.icon(
+                      key: const Key('epub-next-page'),
+                      onPressed: _pageForward,
+                      icon: const Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 18,
+                      ),
+                      label: const Text('下一页'),
+                    ),
+                  ],
+                ),
+                Text(
+                  '全书 $_percentLabel · 可使用滚轮或触控板滚动',
+                  style: TextStyle(color: palette.muted, fontSize: 10),
+                ),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }
@@ -1691,7 +1868,13 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
           scrollDirection: Axis.horizontal,
           child: _anchored(
             index,
-            _EpubSpanTable(rows: rows, cellStyle: cellStyle, palette: palette),
+            _EpubSpanTable(
+              rows: rows,
+              cellStyle: cellStyle,
+              palette: palette,
+              onTextTap: _immersion.enabled ? _onReadingTap : null,
+              onSelectionChanged: _immersion.enabled ? _onTextSelection : null,
+            ),
           ),
         ),
       ),
@@ -1819,9 +2002,15 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
     if (rubyCursor < text.length && rubySpans.isNotEmpty) {
       rubySpans.add(TextSpan(text: text.substring(rubyCursor)));
     }
+    final onTextTap = _immersion.enabled ? _onReadingTap : null;
+    final onSelection = _immersion.enabled ? _onTextSelection : null;
     final rubyChild = rubySpans.isEmpty
         ? null
-        : SelectableText.rich(TextSpan(style: style, children: rubySpans));
+        : SelectableText.rich(
+            TextSpan(style: style, children: rubySpans),
+            onTap: onTextTap,
+            onSelectionChanged: onSelection,
+          );
     final searchMatch = _currentSearchResult;
     final showSearchMatch =
         searchMatch != null &&
@@ -1850,8 +2039,15 @@ class _EpubReaderPageState extends ConsumerState<EpubReaderPage> {
                       TextSpan(text: text.substring(searchMatch.end)),
                   ],
                 ),
+                onTap: onTextTap,
+                onSelectionChanged: onSelection,
               )
-            : SelectableText(text, style: style));
+            : SelectableText(
+                text,
+                style: style,
+                onTap: onTextTap,
+                onSelectionChanged: onSelection,
+              ));
     final linkChips = block.links
         .where(
           (link) =>

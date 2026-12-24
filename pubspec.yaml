@@ -1,7 +1,7 @@
 name: moye
 description: "MOYE 墨页 — local-first reading and personal knowledge library."
 publish_to: "none"
-version: 1.4.3+11
+version: 1.4.5+13
 
 environment:
   sdk: ^3.13.7

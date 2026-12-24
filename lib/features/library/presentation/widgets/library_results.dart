@@ -14,6 +14,7 @@ class LibraryResults extends StatelessWidget {
     required this.gridMode,
     required this.selectedBookId,
     required this.onTap,
+    this.onRead,
     required this.onClearFilters,
     required this.onImport,
   });
@@ -23,61 +24,71 @@ class LibraryResults extends StatelessWidget {
   final bool gridMode;
   final String? selectedBookId;
   final ValueChanged<Book> onTap;
+  final ValueChanged<Book>? onRead;
   final VoidCallback onClearFilters;
   final VoidCallback onImport;
 
   @override
   Widget build(BuildContext context) {
+    final mobile = onRead != null;
     if (books.isEmpty) {
       return filterActive
-          ? _NoResults(onClear: onClearFilters)
-          : _EmptyLibrary(onImport: onImport);
+          ? SingleChildScrollView(child: _NoResults(onClear: onClearFilters))
+          : _EmptyLibrary(onImport: onImport, mobile: mobile);
     }
+    BookCard card(Book book) => BookCard(
+      key: Key('book-card-${book.id}'),
+      book: book,
+      selected: book.id == selectedBookId,
+      listMode: !gridMode,
+      onTap: () => onTap(book),
+      onRead:
+          mobile &&
+              (book.format == BookFormat.pdf || book.format == BookFormat.epub)
+          ? () => onRead!(book)
+          : null,
+    );
     if (gridMode) {
       return GridView.builder(
         key: const Key('library-grid'),
-        padding: const EdgeInsets.fromLTRB(22, 18, 22, 30),
-        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        keyboardDismissBehavior: mobile
+            ? ScrollViewKeyboardDismissBehavior.onDrag
+            : ScrollViewKeyboardDismissBehavior.manual,
+        padding: mobile
+            ? const EdgeInsets.all(12)
+            : const EdgeInsets.fromLTRB(22, 18, 22, 30),
+        gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 218,
-          mainAxisExtent: 334,
+          mainAxisExtent: mobile
+              ? 210 + 8 * MediaQuery.textScalerOf(context).scale(14)
+              : 334,
           crossAxisSpacing: 12,
           mainAxisSpacing: 12,
         ),
         itemCount: books.length,
-        itemBuilder: (context, index) {
-          final book = books[index];
-          return BookCard(
-            key: Key('book-card-${book.id}'),
-            book: book,
-            selected: book.id == selectedBookId,
-            onTap: () => onTap(book),
-          );
-        },
+        itemBuilder: (context, index) => card(books[index]),
       );
     }
     return ListView.separated(
       key: const Key('library-list'),
-      padding: const EdgeInsets.fromLTRB(22, 16, 22, 30),
+      keyboardDismissBehavior: mobile
+          ? ScrollViewKeyboardDismissBehavior.onDrag
+          : ScrollViewKeyboardDismissBehavior.manual,
+      padding: mobile
+          ? const EdgeInsets.all(12)
+          : const EdgeInsets.fromLTRB(22, 16, 22, 30),
       itemCount: books.length,
       separatorBuilder: (context, index) => const SizedBox(height: 8),
-      itemBuilder: (context, index) {
-        final book = books[index];
-        return BookCard(
-          key: Key('book-card-${book.id}'),
-          book: book,
-          selected: book.id == selectedBookId,
-          listMode: true,
-          onTap: () => onTap(book),
-        );
-      },
+      itemBuilder: (context, index) => card(books[index]),
     );
   }
 }
 
 class _EmptyLibrary extends StatelessWidget {
-  const _EmptyLibrary({required this.onImport});
+  const _EmptyLibrary({required this.onImport, required this.mobile});
 
   final VoidCallback onImport;
+  final bool mobile;
 
   @override
   Widget build(BuildContext context) {
@@ -108,7 +119,9 @@ class _EmptyLibrary extends StatelessWidget {
               Text('书库还是空的', style: theme.textTheme.headlineSmall),
               const SizedBox(height: 8),
               Text(
-                Platform.isWindows
+                mobile
+                    ? '导入 PDF 或 EPUB，原文件会保留。'
+                    : Platform.isWindows
                     ? '从文件夹把 PDF、EPUB 等文件拖进窗口，或点击下方按钮。墨页会保存副本，原文件会保留。'
                     : '导入 PDF、EPUB、DOCX、DOC、TXT 或 Markdown。书籍会复制到应用私有目录，原文件移动或删除不会影响书库。',
                 textAlign: TextAlign.center,

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -160,91 +161,101 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       if (book.id == _selectedBookId) selectedBook = book;
     }
     final filterActive = filter.query.isNotEmpty || filter.status != null;
+    final mobile =
+        defaultTargetPlatform == TargetPlatform.android &&
+        MediaQuery.sizeOf(context).shortestSide < 900;
 
     return ColoredBox(
       color: Theme.of(context).scaffoldBackgroundColor,
-      child: Column(
-        children: [
-          LibraryToolbar(
-            bookCount: books.length,
-            filter: filter,
-            searchController: _searchController,
-            importing: _picking || progress != null,
-            importProgress: progress ?? (_picking ? '选择文件…' : null),
-            gridMode: _gridMode,
-            onImport: _importBooks,
-            onQueryChanged: _onQueryChanged,
-            onStatusChanged: (status) =>
-                ref.read(libraryFilterProvider.notifier).setStatus(status),
-            onSortChanged: (sort) =>
-                ref.read(libraryFilterProvider.notifier).setSort(sort),
-            onViewChanged: () => setState(() => _gridMode = !_gridMode),
-            onRefresh: () {
-              ref.invalidate(libraryBooksProvider);
-              ref.invalidate(storageStatsProvider);
-            },
-            onClearFilters: _clearFilters,
-          ),
-          if (booksAsync.isLoading && booksAsync.hasValue)
-            const LinearProgressIndicator(minHeight: 2),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                if (booksAsync.isLoading && !booksAsync.hasValue) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (booksAsync.hasError && !booksAsync.hasValue) {
-                  return _LibraryError(
-                    error: booksAsync.error,
-                    onRetry: () => ref.invalidate(libraryBooksProvider),
+      child: LayoutBuilder(
+        builder: (context, bounds) => Column(
+          children: [
+            LibraryToolbar(
+              mobileHeight: mobile ? bounds.maxHeight : null,
+              bookCount: books.length,
+              filter: filter,
+              searchController: _searchController,
+              importing: _picking || progress != null,
+              importProgress: progress ?? (_picking ? '选择文件…' : null),
+              gridMode: _gridMode,
+              onImport: _importBooks,
+              onQueryChanged: _onQueryChanged,
+              onStatusChanged: (status) =>
+                  ref.read(libraryFilterProvider.notifier).setStatus(status),
+              onSortChanged: (sort) =>
+                  ref.read(libraryFilterProvider.notifier).setSort(sort),
+              onViewChanged: () => setState(() => _gridMode = !_gridMode),
+              onRefresh: () {
+                ref.invalidate(libraryBooksProvider);
+                ref.invalidate(storageStatsProvider);
+              },
+              onClearFilters: _clearFilters,
+            ),
+            if (booksAsync.isLoading && booksAsync.hasValue)
+              const LinearProgressIndicator(minHeight: 2),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  if (booksAsync.isLoading && !booksAsync.hasValue) {
+                    return const Center(child: CircularProgressIndicator());
+                  }
+                  if (booksAsync.hasError && !booksAsync.hasValue) {
+                    return _LibraryError(
+                      error: booksAsync.error,
+                      onRetry: () => ref.invalidate(libraryBooksProvider),
+                    );
+                  }
+                  final wide = constraints.maxWidth >= 1050;
+                  final results = LibraryResults(
+                    books: books,
+                    filterActive: filterActive,
+                    gridMode:
+                        _gridMode && (!mobile || constraints.maxHeight >= 210),
+                    selectedBookId: _selectedBookId,
+                    onTap: (book) => _openBook(book, wide),
+                    onRead: mobile ? _openReader : null,
+                    onClearFilters: _clearFilters,
+                    onImport: _importBooks,
                   );
-                }
-                final wide = constraints.maxWidth >= 1050;
-                final results = LibraryResults(
-                  books: books,
-                  filterActive: filterActive,
-                  gridMode: _gridMode,
-                  selectedBookId: _selectedBookId,
-                  onTap: (book) => _openBook(book, wide),
-                  onClearFilters: _clearFilters,
-                  onImport: _importBooks,
-                );
-                if (!wide || selectedBook == null) return results;
-                return Row(
-                  children: [
-                    Expanded(child: results),
-                    SizedBox(
-                      width: 338,
-                      child: ValueListenableBuilder<bool>(
-                        valueListenable: _deleting,
-                        builder: (context, deleting, child) => BookDetailsPanel(
-                          book: selectedBook!,
-                          deleting: deleting,
-                          onRead:
-                              (selectedBook.format == BookFormat.pdf ||
-                                  selectedBook.format == BookFormat.epub)
-                              ? () => _openReader(selectedBook!)
-                              : null,
-                          onOpenAnnotations:
-                              (selectedBook.format == BookFormat.pdf ||
-                                  selectedBook.format == BookFormat.epub)
-                              ? () => context.push(
-                                  '/book/${selectedBook!.id}/annotations',
-                                )
-                              : null,
-                          onStatusChanged: (status) =>
-                              _updateStatus(selectedBook!, status),
-                          onDelete: () => _deleteBook(selectedBook!),
-                          onClose: () => setState(() => _selectedBookId = null),
+                  if (!wide || selectedBook == null) return results;
+                  return Row(
+                    children: [
+                      Expanded(child: results),
+                      SizedBox(
+                        width: 338,
+                        child: ValueListenableBuilder<bool>(
+                          valueListenable: _deleting,
+                          builder: (context, deleting, child) =>
+                              BookDetailsPanel(
+                                book: selectedBook!,
+                                deleting: deleting,
+                                onRead:
+                                    (selectedBook.format == BookFormat.pdf ||
+                                        selectedBook.format == BookFormat.epub)
+                                    ? () => _openReader(selectedBook!)
+                                    : null,
+                                onOpenAnnotations:
+                                    (selectedBook.format == BookFormat.pdf ||
+                                        selectedBook.format == BookFormat.epub)
+                                    ? () => context.push(
+                                        '/book/${selectedBook!.id}/annotations',
+                                      )
+                                    : null,
+                                onStatusChanged: (status) =>
+                                    _updateStatus(selectedBook!, status),
+                                onDelete: () => _deleteBook(selectedBook!),
+                                onClose: () =>
+                                    setState(() => _selectedBookId = null),
+                              ),
                         ),
                       ),
-                    ),
-                  ],
-                );
-              },
+                    ],
+                  );
+                },
+              ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -256,6 +267,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
       _ => null,
     };
     if (path == null) return;
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     await context.push(path);
     if (!mounted) return;
     // The reader updates last_opened_at and progress in SQLite. Refresh the
@@ -265,6 +279,9 @@ class _LibraryPageState extends ConsumerState<LibraryPage> {
   }
 
   void _openBook(Book book, bool wide) {
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      FocusManager.instance.primaryFocus?.unfocus();
+    }
     if (wide) {
       setState(() => _selectedBookId = book.id);
     } else {

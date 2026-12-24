@@ -14,12 +14,14 @@ class BookCard extends StatelessWidget {
     required this.book,
     required this.selected,
     required this.onTap,
+    this.onRead,
     this.listMode = false,
   });
 
   final Book book;
   final bool selected;
   final VoidCallback onTap;
+  final VoidCallback? onRead;
   final bool listMode;
 
   @override
@@ -40,7 +42,25 @@ class BookCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onRead == null ? null : onTap,
         child: listMode ? _buildList(context) : _buildGrid(context),
+      ),
+    );
+  }
+
+  Widget _cover() {
+    final cover = BookCover(book: book);
+    if (onRead == null) return cover;
+    return Semantics(
+      label: '阅读《${book.title}》',
+      hint: '长按查看书籍信息',
+      button: true,
+      child: GestureDetector(
+        key: Key('book-cover-${book.id}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onRead,
+        onLongPress: onTap,
+        child: ExcludeSemantics(child: cover),
       ),
     );
   }
@@ -52,7 +72,7 @@ class BookCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(child: BookCover(book: book)),
+          Expanded(child: _cover()),
           const SizedBox(height: 10),
           Row(
             children: [
@@ -73,6 +93,7 @@ class BookCard extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             book.title,
+            key: Key('book-title-${book.id}'),
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleSmall?.copyWith(
@@ -105,21 +126,23 @@ class BookCard extends StatelessWidget {
           SizedBox(
             width: 52,
             height: 70,
-            child: Container(
-              decoration: BoxDecoration(
-                color: formatColor(book.format),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                book.format.label,
-                style: const TextStyle(
-                  color: Colors.white70,
-                  fontSize: 9,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-            ),
+            child: onRead != null
+                ? _cover()
+                : Container(
+                    decoration: BoxDecoration(
+                      color: formatColor(book.format),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      book.format.label,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
           ),
           const SizedBox(width: 12),
           Expanded(
@@ -129,6 +152,7 @@ class BookCard extends StatelessWidget {
               children: [
                 Text(
                   book.title,
+                  key: Key('book-title-${book.id}'),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleSmall?.copyWith(
@@ -244,6 +268,34 @@ class _FallbackCover extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 86 || constraints.maxHeight < 165) {
+          return Container(
+            decoration: BoxDecoration(
+              color: formatColor(book.format),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            alignment: Alignment.center,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Text(
+                book.format.label,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          );
+        }
+        return _fullCover(context);
+      },
+    );
+  }
+
+  Widget _fullCover(BuildContext context) {
     final color = formatColor(book.format);
     final theme = Theme.of(context);
     return Container(
@@ -270,50 +322,53 @@ class _FallbackCover extends StatelessWidget {
               ),
             ),
           ),
-          Padding(
-            padding: const EdgeInsets.all(12),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  book.format.label.toUpperCase(),
-                  style: theme.textTheme.labelSmall?.copyWith(
-                    color: Colors.white.withValues(alpha: 0.65),
-                    letterSpacing: 1.2,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const Spacer(),
-                Icon(
-                  Icons.auto_stories_rounded,
-                  size: 30,
-                  color: Colors.white.withValues(alpha: 0.82),
-                ),
-                const SizedBox(height: 9),
-                Text(
-                  book.title,
-                  maxLines: 3,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: Colors.white.withValues(alpha: 0.95),
-                    fontSize: 14,
-                    height: 1.25,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                if (book.author.isNotEmpty) ...[
-                  const SizedBox(height: 4),
+          MediaQuery.withClampedTextScaling(
+            maxScaleFactor: 1.15,
+            child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                   Text(
-                    book.author,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.68),
-                      fontSize: 10,
+                    book.format.label.toUpperCase(),
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.65),
+                      letterSpacing: 1.2,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
+                  const Spacer(),
+                  Icon(
+                    Icons.auto_stories_rounded,
+                    size: 30,
+                    color: Colors.white.withValues(alpha: 0.82),
+                  ),
+                  const SizedBox(height: 9),
+                  Text(
+                    book.title,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: Colors.white.withValues(alpha: 0.95),
+                      fontSize: 14,
+                      height: 1.25,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  if (book.author.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      book.author,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: Colors.white.withValues(alpha: 0.68),
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ],

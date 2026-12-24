@@ -610,12 +610,85 @@ void main() {
     );
   });
 
-  test('cleans cache when the picked stream fails mid-import', () async {
+  test('a picked stream writes only the library staging file', () async {
+    final bytes = await File(_fixture('sample.txt')).readAsBytes();
+    final staged = <String>[];
+    Stream<List<int>> chunks() async* {
+      yield bytes.sublist(0, 8);
+      // File.openWrite opens asynchronously. Keep the input unfinished until
+      // the first output appears, so cleanup cannot mask an extra copy.
+      for (var i = 0; i < 100 && staged.isEmpty; i++) {
+        for (final directory in [paths.booksDir, paths.cacheDir]) {
+          await for (final entry in directory.list()) {
+            if (entry is File) staged.add(paths.relativeFor(entry));
+          }
+        }
+        if (staged.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        }
+      }
+      yield bytes.sublist(8);
+    }
+
+    final outcome = await repository.importStream(
+      sourceName: '流式导入.TXT',
+      source: chunks(),
+    );
+    expect(outcome.kind, ImportOutcomeKind.imported);
+    expect(staged, hasLength(1));
+    expect(staged.single, matches(r'^books/\.import-[^/]+\.part$'));
+    final book = outcome.book!;
+    expect(book.originalFileName, '流式导入.TXT');
+    expect(book.fileSize, bytes.length);
+    expect(await paths.resolveRelative(book.relativePath).readAsBytes(), bytes);
+    expect(await paths.booksDir.list().toList(), hasLength(1));
+  });
+
+  test('file and stream imports share deduplication and repair', () async {
+    final source = File(_fixture('sample.pdf'));
+    final first = await repository.importFile(source.path);
+    final book = first.book!;
+    await repository.saveProgress(book.id, pageNumber: 2, totalPages: 3);
+    Future<ImportOutcome> pick() => repository.importStream(
+      sourceName: 'renamed.pdf',
+      source: source.openRead(),
+    );
+
+    final duplicate = await pick();
+    expect(duplicate.kind, ImportOutcomeKind.duplicate);
+    expect(duplicate.book!.id, book.id);
+    expect(await paths.booksDir.list().toList(), hasLength(1));
+
+    await paths
+        .resolveRelative(book.relativePath)
+        .rename(p.join(temp.path, 'unavailable.pdf'));
+    final repaired = await pick();
+    expect(repaired.kind, ImportOutcomeKind.imported);
+    expect(repaired.book!.id, book.id);
+    expect(repaired.book!.relativePath, isNot(book.relativePath));
+    expect((await repository.getProgress(book.id))!.pageNumber, 2);
+    expect(
+      (await repository.importFile(source.path)).kind,
+      ImportOutcomeKind.duplicate,
+    );
+    expect(await repository.listBooks(), hasLength(1));
+    expect(await paths.booksDir.list().toList(), hasLength(1));
+  });
+
+  test('a failed stream leaves no partial file or library record', () async {
+    Stream<List<int>> brokenStream() async* {
+      yield List<int>.filled(65536, 1);
+      throw const FileSystemException('read failed');
+    }
+
     final outcome = await repository.importStream(
       sourceName: 'broken.pdf',
-      source: Stream<List<int>>.error(const FileSystemException('read failed')),
+      source: brokenStream(),
     );
     expect(outcome.kind, ImportOutcomeKind.failed);
+    expect(outcome.message, startsWith('读取所选文件失败'));
+    expect(outcome.message, contains('read failed'));
+    expect(await paths.booksDir.list().toList(), isEmpty);
     expect(
       Directory(paths.cacheDir.path).listSync().whereType<File>(),
       isEmpty,
